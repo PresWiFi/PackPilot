@@ -94,6 +94,17 @@ if minimum:
     step("macOS version", ok, f"Runner has macOS {mac_version}; the app needs {minimum} or later."
          + ("" if ok else " Pick a newer runner image; this result can't say whether the app works."), counts=False)
 
+# Runner images come with software preinstalled (Python, browsers, ...). An app that is already there makes the
+# detection result meaningless, and macOS skips installing a bundle older than the one on disk.
+preinstalled = {}
+for app in expected.get("apps", []):
+    found = find_app(app.get("id", ""), app.get("path", ""))
+    if found:
+        preinstalled[app.get("id", "")] = (found, bundle_info(found)[1])
+        step(f"Already on the runner: {app.get('id', '')}", False,
+             f"{found} (version {bundle_info(found)[1]}) was installed before the test, so detection below may see that copy, "
+             "and macOS skips installing an older version over a newer one. Try another runner image, or test on a clean Mac.", counts=False)
+
 install_output = ""
 started = time.time()
 
@@ -147,6 +158,10 @@ for app in expected.get("apps", []):
         step(f"Detection: {bid}", False, f"Not installed. Expected at {hint or '(no path)'}. Intune would report the install as failed.")
         continue
     _, have = bundle_info(found)
+    if bid in preinstalled and preinstalled[bid] == (found, have):
+        step(f"Detection: {bid}", False, f"Only the copy that was already on the runner was found ({found}, version {have}); "
+             "this test can't show whether the package installs it.", counts=False)
+        continue
     if ignore_version or not want:
         step(f"Detection: {bid}", True, f"Installed at {found} (version {have}; version not checked).")
     else:
