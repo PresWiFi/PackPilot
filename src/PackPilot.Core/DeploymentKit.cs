@@ -14,6 +14,7 @@ public static class DeploymentKit
         Util.WritePs1(Path.Combine(p.DeployDir, "Deploy-ToIntune.ps1"), DeployScript(p));
         Util.WriteText(Path.Combine(p.DeployDir, "DEPLOYMENT.md"), Guide(p));
         File.WriteAllText(Path.Combine(p.DeployDir, "intune-app.json"), JsonSerializer.Serialize(Settings(p), Project.JsonOpts));
+        WriteLogo(p);
     }
 
     /// <summary>Requirement architecture for the IntuneWin32App module (1.5.0: x64, x86, arm64, x64x86, AllWithARM64).</summary>
@@ -112,6 +113,9 @@ public static class DeploymentKit
             Connect-MSIntuneGraph -TenantID $TenantId -ClientID $ClientId -Interactive | Out-Null
 
             $detection   = {{detection}}
+            $iconArgs = @{}
+            $logo = Join-Path $PSScriptRoot 'Logo.png'
+            if (Test-Path $logo) { $iconArgs.Icon = New-IntuneWin32AppIcon -FilePath $logo }
             $requirement = New-IntuneWin32AppRequirementRule -Architecture {{Q(ModuleArch(a))}} -MinimumSupportedWindowsRelease 'W10_1809'
 
             $app = Add-IntuneWin32App -FilePath (Resolve-Path $PackagePath).Path `
@@ -125,6 +129,7 @@ public static class DeploymentKit
                 -UninstallCommandLine {{Q(AppDefinition.UninstallCommand)}} `
                 -DetectionRule $detection `
                 -RequirementRule $requirement `
+                @iconArgs `
                 -Verbose
             Write-Host "Created Win32 app '$($app.displayName)' with id $($app.id)" -ForegroundColor Green
 
@@ -138,6 +143,13 @@ public static class DeploymentKit
             }
 
             """;
+    }
+
+    /// <summary>Deploy\Logo.png, for the portal and Deploy-ToIntune.ps1. Removed when the app has no logo.</summary>
+    public static void WriteLogo(Project p)
+    {
+        if (p.Logo is { Length: > 0 }) { Directory.CreateDirectory(p.DeployDir); File.WriteAllBytes(p.LogoFile, p.Logo); }
+        else if (File.Exists(p.LogoFile)) File.Delete(p.LogoFile);
     }
 
     public static string Guide(Project p)
@@ -161,6 +173,7 @@ public static class DeploymentKit
         L("| `Deploy\\Detect.ps1` | Custom detection script (if you use script detection) |");
         L("| `Deploy\\Deploy-ToIntune.ps1` | Uploads and assigns the app with PowerShell |");
         L("| `Deploy\\intune-app.json` | Every setting below, machine-readable |");
+        if (p.Logo != null) L("| `Deploy\\Logo.png` | The app logo |");
         L("| `Source\\` | What is inside the package (installer, Install.ps1, Uninstall.ps1) |");
         L("| `Report.html` | What PackPilot did, and the Sandbox results |");
         L();
@@ -179,6 +192,7 @@ public static class DeploymentKit
         L($"   - Description: `{a.Description}`");
         L($"   - Publisher: `{a.Publisher}`");
         L($"   - App version: `{a.Version}`");
+        if (p.Logo != null) L("   - Logo: `Deploy\\Logo.png`");
         L("3. **Program**");
         L($"   - Install command: `{AppDefinition.InstallCommand}`");
         L($"   - Uninstall command: `{AppDefinition.UninstallCommand}`");

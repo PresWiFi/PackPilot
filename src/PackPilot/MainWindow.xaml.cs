@@ -86,6 +86,12 @@ public partial class MainWindow : Window
             _project.Note($"Identified it as {app.EngineLabel} (confidence {app.Confidence}). Silent install: {app.RawInstallCommand}");
             if (!string.IsNullOrEmpty(app.ProductCode)) _project.Note($"MSI product code {app.ProductCode}, version {app.Version}.");
             _project.Note($"Signature: {app.Signature}.");
+            try
+            {
+                _project.Logo = await Task.Run(() => AppLogo.FromInstaller(app));
+                if (_project.Logo != null) _project.Note("Took the app logo from the installer's icon.");
+            }
+            catch (Exception ex) { _project.Note("Could not read the installer's icon: " + ex.Message); }
             LoadForm();
         }
         catch (Exception ex) { Error("Could not read that file", ex); }
@@ -170,6 +176,7 @@ public partial class MainWindow : Window
                 if ((string)item.Tag == a.Detection.ToString()) DetectionBox.SelectedItem = item;
             NoNetworkBox.IsChecked = a.SandboxNoNetwork; SkipUninstallBox.IsChecked = a.SandboxSkipUninstall;
             TimeoutBox.Text = a.SandboxTimeoutMinutes.ToString();
+            ShowLogo();
             UpdateFolderStats();
         }
         finally { _loading = false; }
@@ -200,6 +207,47 @@ public partial class MainWindow : Window
         ReadForm();
         UpdateFolderStats();
         RefreshStatus();
+    }
+
+    // ── Logo ──────────────────────────────────────────────────────────────────
+    void ShowLogo()
+    {
+        LogoImage.Source = AppLogo.ToImage(_project?.Logo);
+        LogoNone.Visibility = LogoImage.Source == null ? Visibility.Visible : Visibility.Collapsed;
+        RemoveLogoButton.IsEnabled = LogoImage.Source != null;
+    }
+
+    void OnChooseLogo(object sender, RoutedEventArgs e)
+    {
+        if (_project == null) return;
+        var dlg = new OpenFileDialog
+        {
+            Title = "Choose a logo",
+            Filter = "Images and programs (*.png;*.jpg;*.jpeg;*.bmp;*.ico;*.exe;*.msi)|*.png;*.jpg;*.jpeg;*.bmp;*.ico;*.exe;*.msi|All files (*.*)|*.*",
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        try
+        {
+            var png = AppLogo.FromFile(dlg.FileName);
+            if (png == null) { MessageBox.Show(this, "That file has no icon.", "Logo", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+            SetLogo(png, $"Logo set from {System.IO.Path.GetFileName(dlg.FileName)}.");
+        }
+        catch (Exception ex) { Error("Could not use that file as a logo", ex); }
+    }
+
+    void OnRemoveLogo(object sender, RoutedEventArgs e) => SetLogo(null, "Logo removed.");
+
+    /// <summary>The logo isn't part of the package, so changing it needs no rebuild; a built project is saved right away.</summary>
+    void SetLogo(byte[]? png, string note)
+    {
+        _project!.Logo = png;
+        _project.Note(note);
+        if (_project.Package != null)
+        {
+            try { DeploymentKit.WriteLogo(_project); _project.Save(); }
+            catch (Exception ex) { Log("Could not save the logo: " + ex.Message); }
+        }
+        ShowLogo();
     }
 
     void OnDetectionChanged(object sender, SelectionChangedEventArgs e)

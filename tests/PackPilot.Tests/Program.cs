@@ -243,6 +243,8 @@ static async Task FakeGraphUploadTest(Project proj, Action<bool, string> Check)
     Check(found.Count == 1 && found[0].Id == "old1", "existing-app lookup keeps only Win32 apps");
 
     var logs = new List<string>();
+    var logo = new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G', 1, 2, 3 };
+    proj.Logo = logo;
     IntuneUploader.ChunkSize = 1024 * 1024;   // several blocks for a 3 MB package
     var result = await up.UploadAsync(proj, new UploadOptions { Intent = AssignIntent.Required, Target = AssignTarget.Group,
         Groups = [new GroupInfo("g1", "Pilot", null), new GroupInfo("g2", "IT", null)] },
@@ -273,6 +275,18 @@ static async Task FakeGraphUploadTest(Project proj, Action<bool, string> Check)
           commitBody?["fileEncryptionInfo"]?["profileIdentifier"]?.GetValue<string>() == "ProfileVersion1", "commit sends the package's encryption info");
     Check(appBody?["@odata.type"]?.GetValue<string>() == "#microsoft.graph.win32LobApp" && appBody?["setupFilePath"]?.GetValue<string>() == "Install.ps1"
           && appBody?["installExperience"]?["runAsAccount"]?.GetValue<string>() == "system", "app body: win32LobApp, Install.ps1, runs as system");
+    Check(appBody?["largeIcon"]?["type"]?.GetValue<string>() == "image/png" && appBody?["largeIcon"]?["value"]?.GetValue<string>() == Convert.ToBase64String(logo),
+          "logo sent as largeIcon");
+    proj.Logo = null;
+    Check(!IntuneUploader.BuildAppBody(proj).ContainsKey("largeIcon"), "no largeIcon without a logo (an update keeps the existing one)");
+    proj.Logo = logo;
+    DeploymentKit.Write(proj);
+    Check(File.Exists(proj.LogoFile) && File.ReadAllBytes(proj.LogoFile).SequenceEqual(logo) && DeploymentKit.Guide(proj).Contains("Deploy\\Logo.png"),
+          "deployment kit writes Logo.png and lists it");
+    Check(DeploymentKit.DeployScript(proj).Contains("New-IntuneWin32AppIcon -FilePath $logo"), "Deploy-ToIntune.ps1 uploads Logo.png when present");
+    proj.Logo = null;
+    DeploymentKit.WriteLogo(proj);
+    Check(!File.Exists(proj.LogoFile), "removing the logo removes Logo.png");
     var rule = appBody?["detectionRules"]?[0];
     Check(rule?["@odata.type"]?.GetValue<string>() == "#microsoft.graph.win32LobAppPowerShellScriptDetection" && (rule?["scriptContent"]?.GetValue<string>().Length ?? 0) > 100,
           "registry-name detection is uploaded as the tested Detect.ps1");

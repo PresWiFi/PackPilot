@@ -144,7 +144,7 @@ public class IntuneUploader
             ["returnCode"] = r.Code,
             ["type"] = r.Type switch { "Success" => "success", "Soft reboot" => "softReboot", "Hard reboot" => "hardReboot", _ => "retry" },
         }).ToArray());
-        return new JsonObject
+        var body = new JsonObject
         {
             ["@odata.type"] = "#microsoft.graph.win32LobApp",
             ["displayName"] = a.Name,
@@ -173,6 +173,15 @@ public class IntuneUploader
             ["detectionRules"] = new JsonArray(DetectionRule(p)),
             ["msiInformation"] = null,
         };
+        // Left out when there is no logo, so updating an app keeps the logo it has.
+        if (p.Logo is { Length: > 0 })
+            body["largeIcon"] = new JsonObject
+            {
+                ["@odata.type"] = "#microsoft.graph.mimeContent",
+                ["type"] = "image/png",
+                ["value"] = Convert.ToBase64String(p.Logo),
+            };
+        return body;
     }
 
     static JsonObject DetectionRule(Project p)
