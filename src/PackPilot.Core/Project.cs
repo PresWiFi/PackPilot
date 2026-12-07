@@ -21,6 +21,12 @@ public class Project
     public List<SandboxResult> Tests { get; set; } = new();
     public List<LogEntry> Log { get; set; } = new();
     public List<UploadRecord> Uploads { get; set; } = new();
+    /// <summary>
+    /// The app logo as PNG, sent to Intune as the app's icon (Company Portal). Kept outside <see cref="App"/>
+    /// so changing it doesn't make the package out of date.
+    /// </summary>
+    public byte[]? Logo { get; set; }
+    [JsonIgnore] public string LogoFile => Path.Combine(DeployDir, "Logo.png");
     /// <summary>App settings the current package was built with; null when it has not been built.</summary>
     public string? BuiltFingerprint { get; set; }
 

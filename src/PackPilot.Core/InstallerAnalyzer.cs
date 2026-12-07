@@ -16,6 +16,12 @@ public static class InstallerAnalyzer
 
     record Engine(string Id, string Label, string Confidence, string InstallArgs, string UninstallSilentArgs, string Notes);
 
+    /// <summary>An MSI's Add/Remove Programs icon (.ico or .exe bytes), or null. Never throws.</summary>
+    public static byte[]? ReadMsiIcon(string path)
+    {
+        try { return Msi.ReadProductIcon(path); } catch { return null; }
+    }
+
     public static AppDefinition Analyze(string path)
     {
         var fi = new FileInfo(path);
@@ -284,6 +290,7 @@ static class Msi
     [DllImport("msi.dll")] static extern uint MsiViewFetch(IntPtr view, out IntPtr record);
     [DllImport("msi.dll", CharSet = CharSet.Unicode)] static extern uint MsiRecordGetString(IntPtr record, uint field, StringBuilder? value, ref uint len);
     [DllImport("msi.dll")] static extern uint MsiCloseHandle(IntPtr handle);
+    [DllImport("msi.dll")] static extern uint MsiRecordReadStream(IntPtr record, uint field, byte[] buffer, ref uint len);
     [DllImport("msi.dll", CharSet = CharSet.Unicode)] static extern uint MsiGetSummaryInformation(IntPtr db, string? path, uint updateCount, out IntPtr summary);
     [DllImport("msi.dll", CharSet = CharSet.Unicode)]
     static extern uint MsiSummaryInfoGetProperty(IntPtr summary, uint property, out uint dataType, out int intValue, ref long fileTime, StringBuilder? value, ref uint len);
@@ -313,6 +320,41 @@ static class Msi
         }
         finally { MsiCloseHandle(db); }
         return result;
+    }
+
+    /// <summary>
+    /// The Add/Remove Programs icon (ARPPRODUCTICON) from the Icon table: the bytes of an .ico or an .exe/.dll holding it.
+    /// Null when the MSI has none.
+    /// </summary>
+    public static byte[]? ReadProductIcon(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        var name = ReadProperties(path, "ARPPRODUCTICON").GetValueOrDefault("ARPPRODUCTICON", "");
+        if (name.Length == 0) return null;
+        Check(MsiOpenDatabase(path, IntPtr.Zero, out var db), "open the MSI");
+        try
+        {
+            if (MsiDatabaseOpenView(db, $"SELECT `Data` FROM `Icon` WHERE `Name` = '{name.Replace("'", "''")}'", out var view) != 0) return null;
+            try
+            {
+                if (MsiViewExecute(view, IntPtr.Zero) != 0 || MsiViewFetch(view, out var rec) != 0) return null;
+                try
+                {
+                    using var ms = new MemoryStream();
+                    var buf = new byte[64 * 1024];
+                    while (true)
+                    {
+                        uint len = (uint)buf.Length;
+                        if (MsiRecordReadStream(rec, 1, buf, ref len) != 0 || len == 0) break;
+                        ms.Write(buf, 0, (int)len);
+                    }
+                    return ms.Length > 0 ? ms.ToArray() : null;
+                }
+                finally { MsiCloseHandle(rec); }
+            }
+            finally { MsiCloseHandle(view); }
+        }
+        finally { MsiCloseHandle(db); }
     }
 
     /// <summary>The Summary Information "Template" (platform;languages), e.g. "x64;1033".</summary>

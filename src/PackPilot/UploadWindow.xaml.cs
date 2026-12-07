@@ -39,7 +39,7 @@ public partial class UploadWindow : Window
 
         var a = p.App;
         Heading.Text = $"Upload {a.Name} {a.Version} to Intune";
-        AppSummary.Text = $"{System.IO.Path.GetFileName(p.PackageFile)} ({Util.FormatSize(p.Package?.PackageSize ?? 0)}) · detection: {a.DetectionSummary}";
+        AppSummary.Text = $"{System.IO.Path.GetFileName(p.PackageFile)} ({Util.FormatSize(p.Package?.PackageSize ?? 0)}) · detection: {a.DetectionSummary} · logo: {(p.Logo != null ? "yes" : "none")}";
         var t = p.LastTest;
         var warn = new List<string>();
         if (t == null || t.PackageSha256 != p.Package?.PackageSha256) warn.Add("This build has not been tested in Windows Sandbox.");

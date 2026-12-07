@@ -11,6 +11,8 @@ Reference details. For the overview, see the [README](../README.md).
 
 **Permissions:** delegated `DeviceManagementApps.ReadWrite.All` and `Group.Read.All`, plus an Intune role that can manage apps. By default PackPilot signs in through **Microsoft Graph Command Line Tools** (the public app `Connect-MgGraph` uses), so there's nothing to register; an admin consents once. To use your own app registration, open **Sign-in app (advanced)** and enter its client ID. It needs those delegated permissions, "Allow public client flows" on, and the redirect URI `http://localhost`.
 
+**Logo:** PackPilot takes the installer's icon (an EXE's file icon, or an MSI's Add/Remove Programs icon) as the app logo. Change or remove it on the **App** tab; you can pick a PNG, JPG, BMP, ICO, or an EXE/MSI to use its icon. Removing it doesn't clear the logo of an app already in Intune.
+
 Tokens stay in memory and are gone when PackPilot closes. Each upload is recorded in `project.json` and the report.
 
 ## What it writes
@@ -25,6 +27,7 @@ Each app gets its own folder (default `Downloads\PackPilot\<App>_<Version>`; Doc
 | `Deploy\Deploy-ToIntune.ps1` | Uploads and assigns the app with the IntuneWin32App module |
 | `Deploy\Detect.ps1` | Detection script |
 | `Deploy\intune-app.json` | All settings, machine-readable |
+| `Deploy\Logo.png` | The app logo, if there is one (`Deploy-ToIntune.ps1` uploads it) |
 | `SandboxTest\Results\<run>\` | `result.json`, `progress.log` and every log from a test |
 | `Report.html` | What was done, verification, test results, deploy settings |
 | `project.json` | Reopen the project with **Open project** |
