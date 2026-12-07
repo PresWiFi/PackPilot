@@ -686,9 +686,35 @@ public partial class MainWindow : Window
         catch { /* not important */ }
     }
 
-    string LoadOutputRoot() =>
-        LoadSettings().TryGetValue("OutputRoot", out var v) && !string.IsNullOrWhiteSpace(v)
-            ? v : System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "PackPilot");
+    /// <summary>
+    /// Default output folder: Downloads\PackPilot. Documents is often moved into OneDrive, and syncing
+    /// locks files while PackPilot builds. A saved Documents\PackPilot (the old default) is treated as unset.
+    /// </summary>
+    string LoadOutputRoot()
+    {
+        var oldDefault = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "PackPilot");
+        return LoadSettings().TryGetValue("OutputRoot", out var v) && !string.IsNullOrWhiteSpace(v) && !SamePath(v, oldDefault)
+            ? v : System.IO.Path.Combine(DownloadsFolder(), "PackPilot");
+    }
+
+    static bool SamePath(string a, string b) =>
+        string.Equals(System.IO.Path.TrimEndingDirectorySeparator(a.Trim()), System.IO.Path.TrimEndingDirectorySeparator(b), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The user's Downloads folder, including when it has been moved (there is no SpecialFolder for it).</summary>
+    static string DownloadsFolder()
+    {
+        var downloads = new Guid("374DE290-123F-4565-9164-39C4925E467B");   // FOLDERID_Downloads
+        if (SHGetKnownFolderPath(downloads, 0, IntPtr.Zero, out var ptr) == 0)
+        {
+            try { var path = System.Runtime.InteropServices.Marshal.PtrToStringUni(ptr); if (!string.IsNullOrEmpty(path)) return path; }
+            finally { System.Runtime.InteropServices.Marshal.FreeCoTaskMem(ptr); }
+        }
+        return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+    }
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll")]
+    static extern int SHGetKnownFolderPath([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPStruct)] Guid rfid,
+        uint flags, IntPtr token, out IntPtr path);
 
     void SaveOutputRoot(string root) => SaveSetting("OutputRoot", root);
 }

@@ -15,7 +15,7 @@ Tokens stay in memory and are gone when PackPilot closes. Each upload is recorde
 
 ## What it writes
 
-Each app gets its own folder (default `Documents\PackPilot\<App>_<Version>`):
+Each app gets its own folder (default `Downloads\PackPilot\<App>_<Version>`; Documents is avoided because OneDrive often syncs it and locks files during a build):
 
 | Path | What it is |
 |---|---|
