@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
@@ -6,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using Microsoft.Win32;
 using PackPilot.Core;
+using PackPilot.Core.Mac;
 
 namespace PackPilot;
 
@@ -36,8 +38,18 @@ public partial class MainWindow : Window
         foreach (var tb in new[] { NameBox, VersionBox, PublisherBox, DescriptionBox, InstallArgsBox, UninstallFileBox, UninstallArgsBox,
                                    ProductCodeBox, SilentArgsBox, DisplayNameBox, DetectFileBox, MinVersionBox, OutputBox, TimeoutBox })
             tb.TextChanged += (_, _) => OnFormChanged();
-        foreach (var cb in new[] { IncludeFolderBox, NoNetworkBox, SkipUninstallBox })
+        foreach (var cb in new[] { IncludeFolderBox, NoNetworkBox, SkipUninstallBox, MacIgnoreVersionBox })
             cb.Click += (_, _) => OnFormChanged();
+        MacMinOsBox.TextChanged += (_, _) => OnFormChanged();
+        MacAppsGrid.ItemsSource = _macRows;
+        var settings = LoadSettings();
+        MacRepoBox.Text = settings.GetValueOrDefault("MacRunnerRepo", "");
+        MacRunnerBox.Text = settings.GetValueOrDefault("MacRunnerImage", MacRunner.DefaultRunner);
+        if (settings.TryGetValue("MacRunnerToken", out var protectedToken) && Unprotect(protectedToken) is { } token)
+        {
+            MacTokenBox.Password = token;
+            MacRememberTokenBox.IsChecked = true;
+        }
         Log($"PackPilot {typeof(MainWindow).Assembly.GetName().Version?.ToString(3)} ready. " +
             (Sandbox.IsInstalled ? "Windows Sandbox is available." : "Windows Sandbox is not turned on: you can build packages, but not test them."));
 
@@ -63,16 +75,16 @@ public partial class MainWindow : Window
 
     async void OnBrowse(object sender, RoutedEventArgs e)
     {
-        var dlg = new OpenFileDialog { Filter = "Installers (*.exe;*.msi;*.ps1)|*.exe;*.msi;*.ps1|All files (*.*)|*.*", Title = "Choose an installer" };
+        var dlg = new OpenFileDialog { Filter = "Installers (*.exe;*.msi;*.ps1;*.pkg;*.dmg)|*.exe;*.msi;*.ps1;*.pkg;*.dmg|All files (*.*)|*.*", Title = "Choose an installer" };
         if (dlg.ShowDialog(this) == true) await ImportAsync(dlg.FileName);
     }
 
     async Task ImportAsync(string path)
     {
         var ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
-        if (ext is not (".exe" or ".msi" or ".ps1"))
+        if (ext is not (".exe" or ".msi" or ".ps1" or ".pkg" or ".dmg"))
         {
-            MessageBox.Show(this, "PackPilot takes .exe, .msi and .ps1 files.", "PackPilot", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "PackPilot takes .exe, .msi and .ps1 files for Windows, and .pkg and .dmg files for Mac.", "PackPilot", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         if (!ConfirmDiscard()) return;
@@ -86,6 +98,11 @@ public partial class MainWindow : Window
             _project.Note($"Identified it as {app.EngineLabel} (confidence {app.Confidence}). Silent install: {app.RawInstallCommand}");
             if (!string.IsNullOrEmpty(app.ProductCode)) _project.Note($"MSI product code {app.ProductCode}, version {app.Version}.");
             _project.Note($"Signature: {app.Signature}.");
+            if (app.Mac != null)
+            {
+                if (app.Mac.Apps.Count > 0) _project.Note("Bundles for detection: " + string.Join(", ", app.Mac.Apps.Select(b => $"{b.Id} {b.Version}")) + ".");
+                foreach (var w in app.Mac.Warnings) _project.Note("Check: " + w);
+            }
             try
             {
                 _project.Logo = await Task.Run(() => AppLogo.FromInstaller(app));
@@ -152,9 +169,13 @@ public partial class MainWindow : Window
             DropSub.ToolTip = a.SourcePath;
             EngineText.Text = a.EngineLabel;
             ConfidenceText.Text = $"{a.Confidence} confidence";
-            bool signed = a.Signature.StartsWith("Valid") || a.Kind == InstallerKind.PowerShell || a.Signature.StartsWith("not checked");
+            var ms = a.Mac?.Signature;
+            bool macOk = ms is { Signed: true, ChainsToApple: true, Expired: false } && (!ms.IntegrityChecked || ms.Intact) && ms.DeveloperIdKind.Length > 0;
+            bool signed = a.IsMac ? macOk : a.Signature.StartsWith("Valid") || a.Kind == InstallerKind.PowerShell || a.Signature.StartsWith("not checked");
             SignatureChip.Visibility = a.Kind == InstallerKind.PowerShell ? Visibility.Collapsed : Visibility.Visible;
-            SignatureChipText.Text = a.Signature.StartsWith("Valid") ? "Signed" : a.Signature.StartsWith("not checked") ? "Signature not checked" : "Not signed";
+            SignatureChipText.Text = a.IsMac
+                ? (macOk ? "Developer ID signed" : ms is { Signed: true } ? "Signature problem" : "Not signed")
+                : a.Signature.StartsWith("Valid") ? "Signed" : a.Signature.StartsWith("not checked") ? "Signature not checked" : "Not signed";
             SignatureChip.Background = new SolidColorBrush(signed ? Color.FromRgb(0xDC, 0xFC, 0xE7) : Color.FromRgb(0xFE, 0xF3, 0xC7));
             SignatureChip.ToolTip = a.Signature;
             ConfidenceChip.Background = new SolidColorBrush(a.Confidence switch
@@ -176,6 +197,7 @@ public partial class MainWindow : Window
                 if ((string)item.Tag == a.Detection.ToString()) DetectionBox.SelectedItem = item;
             NoNetworkBox.IsChecked = a.SandboxNoNetwork; SkipUninstallBox.IsChecked = a.SandboxSkipUninstall;
             TimeoutBox.Text = a.SandboxTimeoutMinutes.ToString();
+            LoadMacForm(a);
             ShowLogo();
             UpdateFolderStats();
         }
@@ -197,6 +219,13 @@ public partial class MainWindow : Window
         if (DetectionBox.SelectedItem is ComboBoxItem item) a.Detection = Enum.Parse<DetectionMethod>((string)item.Tag);
         a.SandboxNoNetwork = NoNetworkBox.IsChecked == true; a.SandboxSkipUninstall = SkipUninstallBox.IsChecked == true;
         if (int.TryParse(TimeoutBox.Text, out var t)) a.SandboxTimeoutMinutes = Math.Clamp(t, 5, 240);
+        if (a.IsMac)
+        {
+            a.MacApps = _macRows.Where(r => !string.IsNullOrWhiteSpace(r.Id))
+                                .Select(r => new MacBundle(r.Id.Trim(), (r.Version ?? "").Trim(), (r.Path ?? "").Trim())).ToList();
+            a.MacMinimumOs = MacMinOsBox.Text.Trim();
+            a.MacIgnoreVersion = MacIgnoreVersionBox.IsChecked == true;
+        }
         // The output folder can only change before the first build; after that the project lives where it is.
         if (_project.FolderName == null) _project.OutputRoot = OutputBox.Text.Trim();
     }
@@ -321,7 +350,8 @@ public partial class MainWindow : Window
             PackageStatus.Text = $"{System.IO.Path.GetFileName(p.PackageFile)}, {Util.FormatSize(p.Package.PackageSize)}, verified {p.Package.BuiltAt:HH:mm}." +
                                  (p.PackageStale ? "\nSettings changed since then: build again (Test does it for you)." : "");
         BuildSub.Text = p.Package == null ? "Package, encrypt and verify" : p.PackageStale ? "Settings changed: rebuild" : "Built and verified. Click to rebuild.";
-        TestSub.Text = Sandbox.IsInstalled ? "Install, detect, uninstall as SYSTEM" : "Windows Sandbox is not turned on (click for how)";
+        TestSub.Text = a.IsMac ? "GitHub-hosted Mac: Gatekeeper, install, detect"
+            : Sandbox.IsInstalled ? "Install, detect, uninstall as SYSTEM" : "Windows Sandbox is not turned on (click for how)";
         SetVerdict(p.LastTest);
         UpdateRebuildButton(p);
     }
@@ -402,6 +432,7 @@ public partial class MainWindow : Window
     async Task RunTestAsync()
     {
         if (_project == null) return;
+        if (_project.App.IsMac) { await RunMacTestAsync(); return; }
         if (!Sandbox.IsInstalled)
         {
             var r = MessageBox.Show(this,
@@ -580,8 +611,8 @@ public partial class MainWindow : Window
     /// <summary>Why the test failed and what to change. Returns true when the user asked to test again as is.</summary>
     bool ShowFailureHelp(Project p, SandboxResult t, bool offerRetest)
     {
-        var hints = Sandbox.FailureHints(p.App, t);
-        var text = $"The Sandbox test {(t.Verdict.StartsWith("PASS") ? "passed with warnings" : "failed")}.\n\n" +
+        var hints = p.App.IsMac ? t.Steps.Where(s => !s.Ok).Select(s => $"{s.Step}: {s.Detail}").ToList() : Sandbox.FailureHints(p.App, t);
+        var text = $"The {(p.App.IsMac ? "Mac" : "Sandbox")} test {(t.Verdict.StartsWith("PASS") ? "passed with warnings" : "failed")}.\n\n" +
                    (hints.Count > 0 ? "• " + string.Join("\n\n• ", hints) : "See the report for each step.") +
                    "\n\nChange the settings on the left (for example the install arguments). The red button then rebuilds the package and tests it again.";
         if (!offerRetest)
@@ -611,12 +642,138 @@ public partial class MainWindow : Window
             p.Note("Applied what the Sandbox test learned: " + string.Join("; ", changes) + ".");
             LoadForm();
         }
-        bool retest = p.Tests.Count > 0 && Sandbox.IsInstalled;
+        bool retest = p.Tests.Count > 0 && (p.App.IsMac ? MacRunnerConfigured : Sandbox.IsInstalled);
         if (!await BuildAsync()) return;
         if (retest)
         {
-            Log("Rebuilt. Testing the new package in the Sandbox...");
+            Log(p.App.IsMac ? "Rebuilt. Testing it on the Mac runner..." : "Rebuilt. Testing the new package in the Sandbox...");
             await RunTestAsync();
+        }
+    }
+
+    // ── macOS ─────────────────────────────────────────────────────────────────
+    /// <summary>An editable row in the bundle grid (MacBundle is immutable).</summary>
+    public class MacAppRow
+    {
+        public string Id { get; set; } = "";
+        public string Version { get; set; } = "";
+        public string Path { get; set; } = "";
+    }
+
+    readonly ObservableCollection<MacAppRow> _macRows = new();
+
+    void LoadMacForm(AppDefinition a)
+    {
+        bool mac = a.IsMac;
+        var win = mac ? Visibility.Collapsed : Visibility.Visible;
+        DetectionTab.Visibility = UninstallTab.Visibility = IntuneTab.Visibility = win;
+        SandboxOptions.Visibility = PackageOptions.Visibility = win;
+        InstallArgsLabel.Visibility = InstallArgsBox.Visibility = win;
+        MacTab.Visibility = mac ? Visibility.Visible : Visibility.Collapsed;
+        if (Form.SelectedItem is TabItem { Visibility: Visibility.Collapsed }) Form.SelectedIndex = 0;
+        TestTitle.Text = mac ? "2   Test on a Mac runner" : "2   Test in Sandbox";
+        _macRows.Clear();
+        if (!mac) return;
+        foreach (var b in a.MacApps) _macRows.Add(new MacAppRow { Id = b.Id, Version = b.Version, Path = b.Path });
+        MacMinOsBox.Text = a.MacMinimumOs;
+        MacIgnoreVersionBox.IsChecked = a.MacIgnoreVersion;
+        var m = a.Mac;
+        MacChecksText.Text = m == null ? "" : string.Join("\n", new[]
+        {
+            $"Signature: {m.Signature.Summary}" + (m.Signature.TeamId.Length > 0 ? $" (team {m.Signature.TeamId})" : ""),
+            $"Notarization ticket stapled: {(m.NotarizationStapled ? "yes" : "no")}",
+            m.Architectures.Length > 0 ? $"Architectures: {m.Architectures}" : null,
+            m.Components.Count > 0 ? $"Components installed by default: {m.Components.Count}" : null,
+            m.ReadError.Length > 0 ? "Could not read the contents: " + m.ReadError : null,
+        }.Concat(m.Warnings.Select(w => "Check: " + w)).Where(x => x != null));
+    }
+
+    void OnMacAppsEdited(object sender, DataGridCellEditEndingEventArgs e) => Dispatcher.BeginInvoke(OnFormChanged);
+    void OnMacAppsRowEdited(object sender, DataGridRowEditEndingEventArgs e) => Dispatcher.BeginInvoke(OnFormChanged);
+
+    bool MacRunnerConfigured => MacRepoBox.Text.Trim().Contains('/') && MacTokenBox.Password.Trim().Length > 0;
+
+    void OnForgetMacToken(object sender, RoutedEventArgs e)
+    {
+        MacTokenBox.Password = "";
+        MacRememberTokenBox.IsChecked = false;
+        var s = LoadSettings();
+        s.Remove("MacRunnerToken");
+        SaveSettings(s);
+        Log("Forgot the GitHub token.");
+    }
+
+    void SaveMacRunnerSettings()
+    {
+        var s = LoadSettings();
+        s["MacRunnerRepo"] = MacRepoBox.Text.Trim();
+        s["MacRunnerImage"] = MacRunnerBox.Text.Trim();
+        if (MacRememberTokenBox.IsChecked == true && MacTokenBox.Password.Length > 0) s["MacRunnerToken"] = Protect(MacTokenBox.Password.Trim());
+        else s.Remove("MacRunnerToken");
+        SaveSettings(s);
+    }
+
+    /// <summary>DPAPI, current Windows user: only this account on this PC can read the token back.</summary>
+    static string Protect(string text) =>
+        Convert.ToBase64String(System.Security.Cryptography.ProtectedData.Protect(System.Text.Encoding.UTF8.GetBytes(text), null,
+            System.Security.Cryptography.DataProtectionScope.CurrentUser));
+
+    static string? Unprotect(string data)
+    {
+        try
+        {
+            return System.Text.Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(Convert.FromBase64String(data), null,
+                System.Security.Cryptography.DataProtectionScope.CurrentUser));
+        }
+        catch { return null; }
+    }
+
+    async Task RunMacTestAsync()
+    {
+        var p = _project!;
+        ReadForm();
+        if (!MacRunnerConfigured)
+        {
+            Form.SelectedItem = MacTab;
+            MacRepoBox.Focus();
+            MessageBox.Show(this, "Enter the GitHub repository (owner/name) and a token on the macOS tab first.\n\n" +
+                "Use a private repository: the test uploads the package there for the length of the test. The token needs Contents, Actions and Workflows set to read and write, for that repository only.",
+                "Test on a Mac runner", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        if (MessageBox.Show(this, $"PackPilot uploads {p.App.SetupFileName} ({Util.FormatSize(p.App.SourceSize)}) to a draft release in {MacRepoBox.Text.Trim()}, " +
+                "tests it on a GitHub-hosted Mac, then deletes the release. The test logs stay in that repository's Actions history.\n\n" +
+                "The test uses the repository's free GitHub Actions minutes (Mac minutes count 10x; GitHub Free includes about 200 Mac minutes a month, a test takes 3-5). It only costs money if you have set an Actions spending limit above $0.\n\nContinue?",
+                "Test on a Mac runner", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+        SaveMacRunnerSettings();
+        if (p.PackageStale)
+        {
+            Log("Settings changed since the last build (or no build yet): building first.");
+            if (!await BuildAsync()) return;
+        }
+        _cts = new CancellationTokenSource();
+        SetBusy(true, "Testing on a GitHub macOS runner...");
+        CancelButton.Visibility = Visibility.Visible;
+        try
+        {
+            var runner = new MacRunner(MacRepoBox.Text, MacTokenBox.Password);
+            var image = MacRunnerBox.Text.Trim().Length > 0 ? MacRunnerBox.Text.Trim() : MacRunner.DefaultRunner;
+            var result = await runner.RunAsync(p, image, line => Dispatcher.BeginInvoke(() => Log("  [mac] " + line)), _cts.Token);
+            p.Tests.Add(result);
+            p.Note($"Mac test {result.RunId} on {result.Where}: {result.Verdict}. " + string.Join("; ", result.Steps.Select(s => $"{s.Step} {(s.Ok ? "pass" : "FAIL")}")));
+            DeploymentKit.Write(p);
+            PackageBuilder.Finish(p);
+            RefreshStatus();
+            if (result.Verdict == "PASS") Log("Mac test passed.");
+            else ShowFailureHelp(p, result, offerRetest: false);
+        }
+        catch (OperationCanceledException) { Log("Stopped waiting for the Mac runner. The run may still finish on GitHub; delete its draft release there if it's left over."); }
+        catch (Exception ex) { Error("Mac test failed", ex); }
+        finally
+        {
+            CancelButton.Visibility = Visibility.Collapsed;
+            SetBusy(false);
+            RefreshStatus();
         }
     }
 
@@ -724,10 +881,15 @@ public partial class MainWindow : Window
 
     void SaveSetting(string key, string value)
     {
+        var s = LoadSettings();
+        s[key] = value;
+        SaveSettings(s);
+    }
+
+    void SaveSettings(Dictionary<string, string> s)
+    {
         try
         {
-            var s = LoadSettings();
-            s[key] = value;
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(_settingsFile)!);
             File.WriteAllText(_settingsFile, JsonSerializer.Serialize(s));
         }

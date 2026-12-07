@@ -39,6 +39,36 @@ public static class IntuneWin
             var payload = Path.Combine(tmp, "payload.zip");
             ZipFile.CreateFromDirectory(sourceDir, payload, CompressionLevel.Optimal, includeBaseDirectory: false);
             ct.ThrowIfCancellationRequested();
+            return Seal(payload, setupFile, outputFile, appName, tmp, log, ct);
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, true); } catch { /* temp clean-up only */ }
+        }
+    }
+
+    /// <summary>
+    /// For macOS apps: Intune takes the .pkg or .dmg itself (not a zip) as the encrypted content. Same encryption and
+    /// container as <see cref="Build"/>, with the file as the payload.
+    /// </summary>
+    public static IntuneWinInfo BuildRaw(string file, string outputFile, string appName, Action<string>? log = null, CancellationToken ct = default)
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "PackPilot", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        try { return Seal(file, Path.GetFileName(file), outputFile, appName, tmp, log, ct); }
+        finally
+        {
+            try { Directory.Delete(tmp, true); } catch { /* temp clean-up only */ }
+        }
+    }
+
+    /// <summary>True when the payload is the setup file itself rather than a zip (macOS .pkg / .dmg).</summary>
+    public static bool IsRawPayload(string setupFile) =>
+        Path.GetExtension(setupFile).ToLowerInvariant() is ".pkg" or ".mpkg" or ".dmg";
+
+    static IntuneWinInfo Seal(string payload, string setupFile, string outputFile, string appName, string tmp, Action<string>? log, CancellationToken ct)
+    {
+        {
             long payloadSize = new FileInfo(payload).Length;
 
             // 2. Encrypt it: placeholder HMAC, IV, ciphertext. Hash the plaintext on the way through.
@@ -97,10 +127,6 @@ public static class IntuneWin
             info.BuiltAt = DateTime.Now;
             return info;
         }
-        finally
-        {
-            try { Directory.Delete(tmp, true); } catch { /* temp clean-up only */ }
-        }
     }
 
     static string DetectionXml(string appName, string setupFile, long size, byte[] key, byte[] macKey, byte[] iv, byte[] mac, byte[] digest)
@@ -139,7 +165,7 @@ public static class IntuneWin
         Directory.CreateDirectory(tmp);
         try
         {
-            XElement ei; long declaredSize;
+            XElement ei; long declaredSize; string setup;
             var enc = Path.Combine(tmp, "enc.bin");
             using (var zip = ZipFile.OpenRead(packagePath))
             {
@@ -150,7 +176,7 @@ public static class IntuneWin
                 var root = doc.Root!;
                 ei = root.Element("EncryptionInfo") ?? throw new InvalidDataException("Detection.xml has no EncryptionInfo.");
                 declaredSize = long.Parse(root.Element("UnencryptedContentSize")!.Value);
-                var setup = root.Element("SetupFile")?.Value ?? "";
+                setup = root.Element("SetupFile")?.Value ?? "";
                 info.VerifyChecks.Add($"Detection.xml present (app \"{root.Element("Name")?.Value}\", setup file {setup})");
                 if (expectSetupFile != null && !string.Equals(setup, expectSetupFile, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"Detection.xml names setup file {setup}, expected {expectSetupFile}.");
@@ -198,6 +224,13 @@ public static class IntuneWin
                 info.FileDigest = Convert.ToBase64String(digest);
                 info.VerifyChecks.Add("SHA-256 file digest matches");
 
+                if (IsRawPayload(setup))
+                {
+                    info.Files = [$"{setup} ({Util.FormatSize(size)})"];
+                    if (extractTo != null) { Directory.CreateDirectory(extractTo); File.Copy(payload, Path.Combine(extractTo, setup), true); }
+                    info.Verified = true;
+                    return info;
+                }
                 using (var pz = ZipFile.OpenRead(payload))
                 {
                     info.Files = pz.Entries.Where(e => !e.FullName.EndsWith('/')).Select(e => $"{e.FullName} ({Util.FormatSize(e.Length)})").ToList();

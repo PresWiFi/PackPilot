@@ -11,6 +11,16 @@ public static class PackageBuilder
         if (!File.Exists(a.SourcePath)) errors.Add($"The installer file is missing: {a.SourcePath}");
         if (string.IsNullOrWhiteSpace(a.Name)) errors.Add("Enter an app name.");
         if (string.IsNullOrWhiteSpace(a.Version)) errors.Add("Enter a version.");
+        if (a.IsMac)
+        {
+            if (a.MacApps.Count == 0 || a.MacApps.Any(b => string.IsNullOrWhiteSpace(b.Id)))
+                errors.Add("Intune needs at least one app bundle ID (e.g. com.contoso.app) to detect the install.");
+            if (!a.MacIgnoreVersion && a.MacApps.Any(b => string.IsNullOrWhiteSpace(b.Version)))
+                errors.Add("Enter a version for each app bundle, or turn on \"Ignore app version\".");
+            if (!System.Version.TryParse(a.MacMinimumOs.Contains('.') ? a.MacMinimumOs : a.MacMinimumOs + ".0", out _))
+                errors.Add("Enter the minimum macOS version, e.g. 12.0.");
+            return errors;
+        }
         switch (a.Detection)
         {
             case DetectionMethod.MsiProductCode when !IsGuid(a.ProductCode):
@@ -38,6 +48,7 @@ public static class PackageBuilder
         p.FolderName ??= $"{a.AppId}_{Util.SafeId(a.Version)}";
         p.Note($"Building {a.Name} {a.Version} in {p.Folder}");
         Directory.CreateDirectory(p.Folder);
+        if (a.IsMac) { BuildMac(p, ct); return; }
 
         // 1. Stage the source folder.
         if (Directory.Exists(p.SourceDir)) Directory.Delete(p.SourceDir, true);
@@ -89,6 +100,25 @@ public static class PackageBuilder
         // 4. Deployment kit and report.
         DeploymentKit.Write(p);
         p.Note("Wrote the deployment kit (Detect.ps1, Deploy-ToIntune.ps1, DEPLOYMENT.md, intune-app.json).");
+        p.BuiltFingerprint = p.Fingerprint();
+        Finish(p);
+    }
+
+    /// <summary>
+    /// A macOS app goes to Intune as the .pkg or .dmg itself, encrypted the same way as Win32 content. PackPilot keeps it
+    /// in its usual package container (Package\&lt;App&gt;.intunewin) so the upload reads it the same way.
+    /// </summary>
+    static void BuildMac(Project p, CancellationToken ct)
+    {
+        var a = p.App;
+        if (Directory.Exists(p.SourceDir)) Directory.Delete(p.SourceDir, true);
+        Directory.CreateDirectory(p.PackageDir);
+        foreach (var old in Directory.GetFiles(p.PackageDir, "*.intunewin")) File.Delete(old);
+        p.Package = IntuneWin.BuildRaw(a.SourcePath, p.PackageFile, a.Name, p.Note, ct);
+        p.Note($"Encrypted {a.SetupFileName} for Intune ({Util.FormatSize(p.Package.UnencryptedContentSize)}).");
+        p.Note("Verified the package: " + string.Join("; ", p.Package.VerifyChecks) + ".");
+        DeploymentKit.Write(p);
+        p.Note("Wrote the deployment kit (DEPLOYMENT.md, intune-app.json).");
         p.BuiltFingerprint = p.Fingerprint();
         Finish(p);
     }

@@ -15,6 +15,25 @@ Reference details. For the overview, see the [README](../README.md).
 
 Tokens stay in memory and are gone when PackPilot closes. Each upload is recorded in `project.json` and the report.
 
+## Mac apps (in testing)
+
+Drop a `.pkg` or `.dmg`. PackPilot reads it on Windows:
+
+- **`.pkg`:** the apps it installs by default (bundle ID, version, install path), minimum macOS, architectures, install scripts, the Developer ID Installer signature (checked against Apple's root) and a stapled notarization ticket.
+- **`.dmg`:** the `.app` bundles at the top of the image, their Info.plist, minimum macOS, architectures, Developer ID Application signature and icon. HFS+ images compressed with zlib, bzip2, LZMA or ADC are read. LZFSE-compressed and APFS images can't be read: enter the bundle ID and version by hand from the app's Info.plist.
+
+The **macOS** tab has the apps Intune checks for (the first is the primary app), the minimum macOS and **Ignore app version** for apps that update themselves. Build encrypts the `.pkg`/`.dmg` as is; **Upload to Intune** creates a `macOSPkgApp` or `macOSDmgApp`. Intune's minimum OS list stops at macOS 14, so newer minimums are sent as 14.
+
+**Test on a Mac runner** runs the file on a fresh GitHub-hosted Mac:
+
+1. Create a **private** GitHub repository for this (an empty one is fine).
+2. Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for that repository only, with **Contents**, **Actions** and **Workflows** set to read and write.
+3. Enter the repository (`owner/name`) and token on the **macOS** tab. **Remember the token** stores it encrypted for your Windows account (DPAPI) in `settings.json`.
+
+PackPilot adds `.github/workflows/packpilot-mac-test.yml` and `.github/packpilot/test_mac_package.py` to the repository, uploads the file to a draft release, and starts the workflow. On the runner the script checks the signature and Gatekeeper (`pkgutil`, `spctl`, `codesign`, `stapler`), installs it (`installer -pkg`, or copies each `.app` to /Applications like Intune does for a DMG), and checks each expected bundle ID and version. PackPilot downloads the results to `SandboxTest\MacRunner\<run>\`, then deletes the draft release. Run logs stay in the repository's Actions history.
+
+A test uses 3–5 of the repository's free Actions minutes, counted at 10x for macOS. GitHub Free's 2,000 minutes a month cover about 40 tests; past that, GitHub charges only if you've set an Actions spending limit above $0. Runner images: `macos-15` (default, Apple Silicon), `macos-14`, `macos-26`, `macos-15-intel`.
+
 ## What it writes
 
 Each app gets its own folder (default `Downloads\PackPilot\<App>_<Version>`; Documents is avoided because OneDrive often syncs it and locks files during a build):
@@ -29,6 +48,7 @@ Each app gets its own folder (default `Downloads\PackPilot\<App>_<Version>`; Doc
 | `Deploy\intune-app.json` | All settings, machine-readable |
 | `Deploy\Logo.png` | The app logo, if there is one (`Deploy-ToIntune.ps1` uploads it) |
 | `SandboxTest\Results\<run>\` | `result.json`, `progress.log` and every log from a test |
+| `SandboxTest\MacRunner\<run>\` | Mac runner test: `result.json`, `install.log`, `commands.log` |
 | `Report.html` | What was done, verification, test results, deploy settings |
 | `project.json` | Reopen the project with **Open project** |
 
@@ -53,6 +73,7 @@ Elsewhere: settings in `%LOCALAPPDATA%\PackPilot\settings.json`, and Sandbox sta
 - The Sandbox can't reboot mid-test (3010/1641 are reported, not acted on). Apps that need virtualization themselves (Hyper-V, WSL, Docker Desktop) won't run in it.
 - Per-user installers (Squirrel and the like) land in the SYSTEM profile when installed as SYSTEM. The test flags this.
 - Unsigned installers are blocked where Smart App Control or App Control for Business is on, including the Sandbox on such a PC. The test reports this as an App Control failure.
+- Mac: the runner test can't show what Intune's agent itself does (it runs the same `installer` and copy steps). Uninstall isn't tested; Intune has no uninstall for macOS PKG/DMG apps.
 - Engine detection is static. For an unknown EXE the `/S` default is a guess; the Sandbox test confirms it.
 
 ## Build from source

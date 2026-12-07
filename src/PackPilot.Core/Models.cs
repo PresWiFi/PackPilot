@@ -1,8 +1,9 @@
 using System.Text.Json.Serialization;
+using PackPilot.Core.Mac;
 
 namespace PackPilot.Core;
 
-public enum InstallerKind { Msi, Exe, PowerShell }
+public enum InstallerKind { Msi, Exe, PowerShell, MacPkg, MacDmg }
 
 public enum DetectionMethod
 {
@@ -61,6 +62,17 @@ public class AppDefinition
     public string DetectMinVersion { get; set; } = "";
     public string DetectFilePath { get; set; } = "";
 
+    // macOS (.pkg / .dmg). What the file says is in Mac; the rest is what goes to Intune and can be edited.
+    public MacInfo? Mac { get; set; }
+    /// <summary>Apps Intune checks to decide the app is installed (bundle ID and version), primary app first.</summary>
+    public List<MacBundle> MacApps { get; set; } = new();
+    /// <summary>Minimum macOS version, e.g. "12.0".</summary>
+    public string MacMinimumOs { get; set; } = "";
+    /// <summary>Detect by bundle ID only, ignoring the version (for apps that update themselves).</summary>
+    public bool MacIgnoreVersion { get; set; }
+
+    [JsonIgnore] public bool IsMac => Kind is InstallerKind.MacPkg or InstallerKind.MacDmg;
+
     // Sandbox options
     public bool SandboxNoNetwork { get; set; }
     public bool SandboxSkipUninstall { get; set; }
@@ -88,6 +100,8 @@ public class AppDefinition
     {
         InstallerKind.Msi => $"msiexec.exe /i \"{SetupInPackage}\" {InstallArgs}".Trim(),
         InstallerKind.Exe => $"\"{SetupInPackage}\" {InstallArgs}".Trim(),
+        InstallerKind.MacPkg => $"installer -pkg \"{SetupFileName}\" -target /",
+        InstallerKind.MacDmg => "Intune copies the .app bundles in the disk image to /Applications",
         _ => $"powershell.exe -ExecutionPolicy Bypass -NoProfile -File \".\\{SetupInPackage}\" {InstallArgs}".Trim(),
     };
 
@@ -103,7 +117,9 @@ public class AppDefinition
         }
     }
 
-    public string DetectionSummary => Detection switch
+    public string DetectionSummary => IsMac
+        ? "bundle " + string.Join(", ", MacApps.Select(b => MacIgnoreVersion || b.Version.Length == 0 ? b.Id : $"{b.Id} {b.Version}"))
+        : Detection switch
     {
         DetectionMethod.MsiProductCode => $"MSI product code {ProductCode}" + (string.IsNullOrWhiteSpace(DetectMinVersion) ? "" : $", version >= {DetectMinVersion}"),
         DetectionMethod.Registry => $"Programs and Features entry named '{DisplayNamePattern}'" + (string.IsNullOrWhiteSpace(DetectMinVersion) ? "" : $", version >= {DetectMinVersion}"),
@@ -149,6 +165,8 @@ public class LearnedValues
 public class SandboxResult
 {
     public string RunId { get; set; } = "";
+    /// <summary>Where the test ran: "" = Windows Sandbox, otherwise e.g. "GitHub macOS runner (macos-15, arm64)".</summary>
+    public string Where { get; set; } = "";
     public string App { get; set; } = "";
     public string RunAt { get; set; } = "";
     public string Verdict { get; set; } = "";

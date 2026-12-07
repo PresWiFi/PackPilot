@@ -118,7 +118,7 @@ public partial class UploadWindow : Window
         CreateNewRadio.IsChecked = true;
         try
         {
-            var apps = await _uploader!.FindAppsAsync(_p.App.Name, CancellationToken.None);
+            var apps = await _uploader!.FindAppsAsync(_p.App.Name, CancellationToken.None, "#microsoft.graph." + IntuneUploader.AppType(_p.App));
             // The app this project uploaded last time comes first.
             var mine = _p.Uploads.LastOrDefault(u => u.Tenant == _session!.TenantId)?.AppId;
             foreach (var a in apps.OrderByDescending(a => a.Id == mine).ThenByDescending(a => a.LastModified))

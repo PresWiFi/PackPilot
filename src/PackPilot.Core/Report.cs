@@ -45,12 +45,16 @@ public static class Report
         Card("Source", $"{H(a.SetupFileName)}<br><span class=\"muted\">{Util.FormatSize(a.SourceSize)} &middot; {H(a.Signature)}</span>");
         Card("Package", p.Package == null ? "<span class=\"muted\">Not built</span>"
             : $"{H(Path.GetFileName(p.PackageFile))}<br><span class=\"muted\">{Util.FormatSize(p.Package.PackageSize)} &middot; {(p.Package.Verified ? "verified" : "NOT verified")}{(p.PackageStale ? " &middot; <b>settings changed since build</b>" : "")}</span>");
-        Card("Sandbox test", t == null ? "<span class=\"muted\">Not run</span>"
+        Card(a.IsMac ? "Mac test" : "Sandbox test", t == null ? "<span class=\"muted\">Not run</span>"
+            : a.IsMac ? $"{H(t.Verdict)}<br><span class=\"muted\">{H(t.RunAt)} &middot; {H(t.Where)}</span>"
             : $"{H(t.Verdict)}<br><span class=\"muted\">{H(t.RunAt)} &middot; install exit {t.InstallExitCode} in {t.InstallSeconds}s</span>");
         A("</section>");
         void Card(string title, string body) => A($"<div class=\"card\"><h3>{title}</h3><p>{body}</p></div>");
 
         // Intune settings
+        if (a.IsMac) MacSettings();
+        else
+        {
         A("<section><h2>Intune settings</h2><table>");
         Row("Name", a.Name); Row("Description", a.Description); Row("Publisher", a.Publisher); Row("App version", a.Version);
         Row("Install command", AppDefinition.InstallCommand, copy: true);
@@ -69,14 +73,47 @@ public static class Report
         A($"<div class=\"code\"><pre>cd \"{H(p.DeployDir)}\"\n{H(cmd)}</pre><button class=\"copy\" data-copy=\"{H($"cd \"{p.DeployDir}\"\n{cmd}")}\">Copy</button></div>");
         A($"<p class=\"muted\">Full steps, pilot-device checks and log locations: <code>Deploy\\DEPLOYMENT.md</code>.</p>");
         A("</section>");
+        }
+        void MacSettings()
+        {
+            A("<section><h2>Intune settings</h2><table>");
+            Row("App type", Intune.IntuneUploader.AppTypeLabel(a));
+            Row("Name", a.Name); Row("Description", a.Description); Row("Publisher", a.Publisher); Row("App version", a.Version);
+            Row("Minimum macOS", a.MacMinimumOs);
+            Row("Ignore app version", a.MacIgnoreVersion ? "Yes" : "No");
+            Row("Detection", a.DetectionSummary);
+            A("</table>");
+            if (a.Mac != null)
+            {
+                A("<h3>What PackPilot checked in the file</h3><ul>");
+                A($"<li>Signature: {H(a.Mac.Signature.Summary)}</li>");
+                A($"<li>Notarization ticket stapled: {(a.Mac.NotarizationStapled ? "yes" : "no")}</li>");
+                if (a.Mac.Architectures.Length > 0) A($"<li>Architectures: {H(a.Mac.Architectures)}</li>");
+                foreach (var w in a.Mac.Warnings) A($"<li><b>Check:</b> {H(w)}</li>");
+                A("</ul>");
+            }
+            A($"<p class=\"muted\">Admin center steps: <code>Deploy\\DEPLOYMENT.md</code>.</p>");
+            A("</section>");
+        }
         void Row(string k, string v, bool copy = false) =>
             A($"<tr><th>{H(k)}</th><td><span class=\"{(copy ? "mono" : "")}\">{H(v)}</span>{(copy ? $" <button class=\"copy\" data-copy=\"{H(v)}\">Copy</button>" : "")}</td></tr>");
 
         // Sandbox
-        A("<section><h2>Windows Sandbox test</h2>");
+        A(a.IsMac ? "<section><h2>Mac test</h2>" : "<section><h2>Windows Sandbox test</h2>");
         if (t == null)
         {
-            A("<p class=\"muted\">Not run yet. In PackPilot, click <b>Test in Sandbox</b>.</p>");
+            A(a.IsMac ? "<p class=\"muted\">Not run yet. In PackPilot, click <b>Test on a Mac runner</b>.</p>"
+                      : "<p class=\"muted\">Not run yet. In PackPilot, click <b>Test in Sandbox</b>.</p>");
+        }
+        else if (a.IsMac)
+        {
+            A($"<p>Run <code>{H(t.RunId)}</code> at {H(t.RunAt)} on {H(t.Where)}. Results and logs: <code>{H(t.ResultsFolder)}</code></p>");
+            A("<table class=\"steps\"><tr><th>Step</th><th>Result</th><th>Detail</th></tr>");
+            foreach (var s in t.Steps)
+                A($"<tr><td>{H(s.Step)}</td><td><span class=\"pill {(s.Ok ? "pass" : "fail")}\">{(s.Ok ? "PASS" : "FAIL")}</span></td><td>{H(s.Detail)}</td></tr>");
+            A("</table>");
+            if (!string.IsNullOrWhiteSpace(t.InstallOutput))
+                A($"<h3>Install output</h3><div class=\"code\"><pre>{H(t.InstallOutput.Trim())}</pre></div>");
         }
         else
         {

@@ -1,6 +1,6 @@
 # PackPilot
 
-Turn an `.exe`, `.msi` or `.ps1` into a tested Intune Win32 app.
+Turn an `.exe`, `.msi` or `.ps1` into a tested Intune Win32 app, or a macOS `.pkg` or `.dmg` into an Intune macOS app, from Windows.
 
 > **Status:** Intune upload is in testing; use a test tenant or pilot group. Build and Sandbox testing are stable.
 
@@ -12,6 +12,7 @@ Turn an `.exe`, `.msi` or `.ps1` into a tested Intune Win32 app.
 - **Builds the `.intunewin`** without IntuneWinAppUtil, and verifies it the way Intune does.
 - **Tests it in Windows Sandbox** as SYSTEM: detect, install, detect, uninstall, detect.
 - **Uploads it to Intune** through Microsoft Graph: Commercial/GCC, GCC High, DoD or China. *(In testing.)*
+- **Mac apps (in testing):** reads a `.pkg` or `.dmg` on Windows (bundle IDs, versions, minimum macOS, Developer ID signature, notarization ticket), tests it on a GitHub-hosted Mac, and uploads it as an Intune macOS PKG or DMG app.
 - **Writes a deployment kit:** portal settings, detection script, upload script and an HTML report.
 
 ## Download
@@ -43,7 +44,7 @@ Permissions, outputs, Intune settings, limits and building: **[guide](docs/GUIDE
 
 Installs nothing and changes no settings. Test installers run only in Windows Sandbox. To remove, delete `PackPilot.exe` and `%LOCALAPPDATA%\PackPilot`.
 
-This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. Connections it makes: **Upload to Intune** (Microsoft sign-in and Graph, [privacy statement](https://privacy.microsoft.com/privacystatement)) and Sandbox network access (can be turned off).
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. Connections it makes: **Upload to Intune** (Microsoft sign-in and Graph, [privacy statement](https://privacy.microsoft.com/privacystatement)), Sandbox network access (can be turned off), and **Test on a Mac runner** (GitHub API, to the repository you enter; it uploads the package there for the test).
 
 ## License
 
