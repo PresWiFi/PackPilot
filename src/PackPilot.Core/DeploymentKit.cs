@@ -10,11 +10,110 @@ public static class DeploymentKit
     {
         var a = p.App;
         Directory.CreateDirectory(p.DeployDir);
+        if (a.IsMac) { WriteMac(p); return; }
         Util.WritePs1(Path.Combine(p.DeployDir, "Detect.ps1"), Scripts.Detect(a));
         Util.WritePs1(Path.Combine(p.DeployDir, "Deploy-ToIntune.ps1"), DeployScript(p));
         Util.WriteText(Path.Combine(p.DeployDir, "DEPLOYMENT.md"), Guide(p));
         File.WriteAllText(Path.Combine(p.DeployDir, "intune-app.json"), JsonSerializer.Serialize(Settings(p), Project.JsonOpts));
         WriteLogo(p);
+    }
+
+    // ── macOS ─────────────────────────────────────────────────────────────────
+    /// <summary>A macOS app's kit: portal steps and settings. No PowerShell: the IntuneWin32App module only handles Win32 apps.</summary>
+    static void WriteMac(Project p)
+    {
+        foreach (var f in new[] { "Detect.ps1", "Deploy-ToIntune.ps1" })
+            if (File.Exists(Path.Combine(p.DeployDir, f))) File.Delete(Path.Combine(p.DeployDir, f));
+        Util.WriteText(Path.Combine(p.DeployDir, "DEPLOYMENT.md"), MacGuide(p));
+        File.WriteAllText(Path.Combine(p.DeployDir, "intune-app.json"), JsonSerializer.Serialize(MacSettings(p), Project.JsonOpts));
+        WriteLogo(p);
+    }
+
+    public static object MacSettings(Project p)
+    {
+        var a = p.App;
+        return new
+        {
+            appType = a.Kind == InstallerKind.MacPkg ? "macOS app (PKG)" : "macOS app (DMG)",
+            appInformation = new { name = a.Name, description = a.Description, publisher = a.Publisher, appVersion = a.Version, file = a.SetupFileName },
+            requirements = new { minimumMacOs = a.MacMinimumOs, graphFlag = Intune.IntuneUploader.MacOsFlag(a.MacMinimumOs) },
+            detection = new
+            {
+                ignoreAppVersion = a.MacIgnoreVersion,
+                includedApps = a.MacApps.Select(b => new { bundleId = b.Id, bundleVersion = b.Version, path = b.Path }),
+            },
+            checks = a.Mac == null ? null : new
+            {
+                signature = a.Mac.Signature.Summary,
+                teamId = a.Mac.Signature.TeamId,
+                notarizationStapled = a.Mac.NotarizationStapled,
+                architectures = a.Mac.Architectures,
+                scripts = a.Mac.Scripts,
+                warnings = a.Mac.Warnings,
+            },
+            package = p.Package == null ? null : new { file = Path.GetFileName(p.PackageFile), sha256 = p.Package.PackageSha256 },
+            source = new { file = a.SetupFileName, sha256 = a.SourceSha256, size = a.SourceSize },
+        };
+    }
+
+    public static string MacGuide(Project p)
+    {
+        var a = p.App;
+        var sb = new StringBuilder();
+        void L(string s = "") => sb.Append(s).Append('\n');
+        bool pkg = a.Kind == InstallerKind.MacPkg;
+        L($"# Deploy {a.Name} {a.Version} to Macs with Intune");
+        L();
+        L($"Prepared by PackPilot on {DateTime.Now:yyyy-MM-dd HH:mm}. Source: `{a.SetupFileName}` (SHA-256 `{a.SourceSha256}`).");
+        L();
+        L("## Quickest: Upload to Intune from PackPilot");
+        L();
+        L("Click **Upload to Intune**. PackPilot creates the app with the settings below, uploads the file and can assign it.");
+        L();
+        L("## Intune admin center");
+        L();
+        L($"Apps > macOS > Add > App type **macOS app ({(pkg ? "PKG" : "DMG")})** > Select.");
+        L();
+        L($"1. **App package file**: select the original `{a.SetupFileName}` (not the PackPilot package file).");
+        L("2. **App information**");
+        L($"   - Name: `{a.Name}`");
+        L($"   - Description: `{(a.Description.Length > 0 ? a.Description : a.Name)}`");
+        L($"   - Publisher: `{a.Publisher}`");
+        if (p.Logo != null) L("   - Logo: `Deploy\\Logo.png`");
+        L("3. **Requirements**");
+        L($"   - Minimum operating system: macOS {a.MacMinimumOs}");
+        L("4. **Detection rules**");
+        L($"   - Ignore app version: `{(a.MacIgnoreVersion ? "Yes" : "No")}`");
+        L("   - Included apps (the first one is the primary app):");
+        L();
+        L("     | App bundle ID (CFBundleIdentifier) | App version (CFBundleShortVersionString) |");
+        L("     |---|---|");
+        foreach (var b in a.MacApps) L($"     | `{b.Id}` | `{b.Version}` |");
+        L();
+        L("5. **Assignments**: assign to a small pilot group of Macs first.");
+        L();
+        if (a.Mac != null)
+        {
+            L("## What PackPilot checked");
+            L();
+            L($"- Signature: {a.Mac.Signature.Summary}");
+            L($"- Notarization ticket stapled: {(a.Mac.NotarizationStapled ? "yes" : "no")}");
+            if (a.Mac.Architectures.Length > 0) L($"- Architectures: {a.Mac.Architectures}");
+            if (a.Mac.Scripts.Count > 0) L($"- Install scripts: {string.Join(", ", a.Mac.Scripts)}");
+            foreach (var w in a.Mac.Warnings) L($"- **Check:** {w}");
+            L();
+        }
+        L("## On a test Mac");
+        L();
+        L("After Intune reports the app installed, confirm on the Mac:");
+        L();
+        L("```sh");
+        foreach (var b in a.MacApps)
+            L($"defaults read \"{b.Path}/Contents/Info\" CFBundleShortVersionString   # expect {b.Version}");
+        L("```");
+        L();
+        L("Intune agent logs: `/Library/Logs/Microsoft/Intune/` (IntuneMDMDaemon logs).");
+        return sb.ToString();
     }
 
     /// <summary>Requirement architecture for the IntuneWin32App module (1.5.0: x64, x86, arm64, x64x86, AllWithARM64).</summary>

@@ -33,6 +33,7 @@ public static class InstallerAnalyzer
             SourceSize = fi.Length,
             SourceSha256 = Util.Sha256File(path),
         };
+        if (ext is ".pkg" or ".mpkg" or ".dmg") { AnalyzeMac(app); return app; }
         app.Signature = ReadSignature(path);
 
         switch (ext)
@@ -40,7 +41,7 @@ public static class InstallerAnalyzer
             case ".msi": AnalyzeMsi(app); break;
             case ".exe": AnalyzeExe(app); break;
             case ".ps1": AnalyzePs1(app); break;
-            default: throw new NotSupportedException($"{fi.Name}: PackPilot handles .exe, .msi and .ps1 files.");
+            default: throw new NotSupportedException($"{fi.Name}: PackPilot handles .exe, .msi, .ps1, .pkg and .dmg files.");
         }
         if (string.IsNullOrWhiteSpace(app.Name)) app.Name = Path.GetFileNameWithoutExtension(path);
         // No product name in the EXE: guess the Programs and Features name from the file name
@@ -58,6 +59,33 @@ public static class InstallerAnalyzer
         if (string.IsNullOrWhiteSpace(app.Publisher)) app.Publisher = "Unknown publisher";
         if (string.IsNullOrWhiteSpace(app.Description)) app.Description = $"{app.Name} {app.Version}, packaged with PackPilot.";
         return app;
+    }
+
+    // ── macOS ──────────────────────────────────────────────────────────────────
+    static void AnalyzeMac(AppDefinition app)
+    {
+        var mac = PackPilot.Core.Mac.MacPackage.Read(app.SourcePath);
+        app.Mac = mac;
+        app.Kind = mac.Format == "pkg" ? InstallerKind.MacPkg : InstallerKind.MacDmg;
+        app.Engine = mac.Format == "pkg" ? "macos-pkg" : "macos-dmg";
+        app.EngineLabel = mac.Format == "pkg" ? "macOS installer package (PKG)" : "macOS disk image (DMG)";
+        app.Name = mac.Title.Length > 0 ? mac.Title : Path.GetFileNameWithoutExtension(app.SourcePath);
+        app.Version = mac.Version;
+        app.Publisher = mac.Signature.Organization;
+        app.Architecture = mac.Architectures.Length > 0 ? mac.Architectures : "unknown";
+        app.ArchitectureNote = mac.Format == "pkg" ? "From the package's host architectures." : "From the app's executable.";
+        app.Signature = mac.Signature.Summary;
+        app.MacApps = mac.Apps.ToList();
+        app.MacMinimumOs = mac.MinimumOs.Length > 0 ? mac.MinimumOs : "11.0";
+        app.Confidence = mac.ReadError.Length > 0 || mac.Apps.Count == 0 ? "low" : "high";
+        var notes = new List<string>();
+        if (mac.Apps.Count > 0)
+            notes.Add($"Intune will detect it by {string.Join(", ", mac.Apps.Select(b => $"{b.Id} {b.Version} ({b.Path})"))}.");
+        if (mac.Components.Count > 0) notes.Add($"Installs {mac.Components.Count} component package(s) by default.");
+        if (mac.MinimumOs.Length > 0) notes.Add($"Needs macOS {mac.MinimumOs} or later.");
+        notes.Add(mac.NotarizationStapled ? "A notarization ticket is stapled." : "No notarization ticket is stapled.");
+        notes.AddRange(mac.Warnings.Select(w => "Warning: " + w));
+        app.AnalyzerNotes = string.Join(" ", notes);
     }
 
     // ── MSI ────────────────────────────────────────────────────────────────────

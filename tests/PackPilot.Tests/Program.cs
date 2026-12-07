@@ -4,6 +4,8 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using PackPilot.Core;
 using PackPilot.Core.Intune;
+using PackPilot.Core.Mac;
+using System.Security.Cryptography.X509Certificates;
 using System.Net;
 using System.Text.Json.Nodes;
 
@@ -139,6 +141,11 @@ try
 
     // 5. Intune upload against a fake Graph + blob server
     await FakeGraphUploadTest(proj, Check);
+    MacPkgTest(root, Check);
+    await MacFlowTest(root, Check);
+    if (Environment.GetEnvironmentVariable("PACKPILOT_MAC_RUNNER_REPO") is { Length: > 0 } runnerRepo)
+        foreach (var f in new[] { "PACKPILOT_MAC_PKG", "PACKPILOT_MAC_DMG" }.Select(Environment.GetEnvironmentVariable).Where(f => !string.IsNullOrEmpty(f) && File.Exists(f)))
+            await RealRunnerTest(runnerRepo, f!, root, Check);
 
     // 4. Validation
     var bad = new AppDefinition { SourcePath = setup, Name = "A", Version = "1", Detection = DetectionMethod.Registry, DisplayNamePattern = "*" };
@@ -308,4 +315,237 @@ static async Task FakeGraphUploadTest(Project proj, Action<bool, string> Check)
     Check(RuleType().EndsWith("RegistryDetection"), "marker rule is a registry rule");
     (a.Detection, a.ProductCode, a.DetectFilePath, a.DetectMinVersion) = keep;
     Check(Cloud.ById("USGovHigh").Scopes[0] == "https://graph.microsoft.us/DeviceManagementApps.ReadWrite.All" && Cloud.ById("USGovDoD").GraphHost == "https://dod-graph.microsoft.us", "GCC High and DoD endpoints");
+}
+
+
+// A product archive like productbuild makes: Distribution + two components (one off by default), signed with a
+// self-made certificate and with a stapled-ticket trailer. PACKPILOT_MAC_PKG=<real .pkg> also reads a real package.
+static void MacPkgTest(string root, Action<bool, string> Check)
+{
+    const string dist = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <installer-gui-script minSpecVersion="1">
+          <title>Contoso Notes</title>
+          <options hostArchitectures="arm64,x86_64"/>
+          <allowed-os-versions><os-version min="12.0"/></allowed-os-versions>
+          <choice id="main" selected="true"><pkg-ref id="com.contoso.notes.pkg"/></choice>
+          <choice id="extra" start_selected="false"><pkg-ref id="com.contoso.extra.pkg"/></choice>
+          <pkg-ref id="com.contoso.notes.pkg">#Notes.pkg</pkg-ref>
+          <pkg-ref id="com.contoso.extra.pkg">#Extra.pkg</pkg-ref>
+          <pkg-ref id="com.contoso.notes.pkg"><bundle-version>
+            <bundle id="com.contoso.notes" CFBundleShortVersionString="4.2.1" path="Contoso Notes.app"/>
+            <bundle id="com.contoso.notes.helper" CFBundleShortVersionString="4.2.1" path="Contoso Notes.app/Contents/Helpers/Helper.app"/>
+          </bundle-version></pkg-ref>
+          <pkg-ref id="com.contoso.extra.pkg"><bundle-version>
+            <bundle id="com.contoso.extra" CFBundleShortVersionString="1.0" path="Extra.app"/>
+          </bundle-version></pkg-ref>
+        </installer-gui-script>
+        """;
+    const string notesInfo = """<pkg-info identifier="com.contoso.notes.pkg" install-location="/Applications" version="4.2.1"><scripts><postinstall file="./postinstall"/></scripts></pkg-info>""";
+    const string extraInfo = """<pkg-info identifier="com.contoso.extra.pkg" install-location="/Applications" version="1.0"/>""";
+
+    using var key = RSA.Create(2048);
+    var req = new CertificateRequest("CN=Developer ID Installer: Contoso (TEAM123456), OU=TEAM123456, O=Contoso", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+    using var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
+
+    byte[] Z(string text)
+    {
+        using var ms = new MemoryStream();
+        using (var z = new ZLibStream(ms, CompressionLevel.Optimal, true)) z.Write(System.Text.Encoding.UTF8.GetBytes(text));
+        return ms.ToArray();
+    }
+    var files = new (string Dir, string Name, string Text)[] { ("", "Distribution", dist), ("Notes.pkg", "PackageInfo", notesInfo), ("Extra.pkg", "PackageInfo", extraInfo) };
+    var heap = new MemoryStream();
+    heap.Write(new byte[20 + 256]);   // checksum + signature, filled in below
+    string FileXml(string name, byte[] data, string text, int id)
+    {
+        var off = heap.Position; heap.Write(data);
+        return $"<file id=\"{id}\"><name>{name}</name><type>file</type><data><offset>{off}</offset><length>{data.Length}</length><size>{text.Length}</size>" +
+               "<encoding style=\"application/x-gzip\"/></data></file>";
+    }
+    var tocFiles = new System.Text.StringBuilder();
+    int n = 1;
+    foreach (var f in files)
+    {
+        var x = FileXml(f.Name, Z(f.Text), f.Text, n++);
+        tocFiles.Append(f.Dir == "" ? x : $"<file id=\"{n++}\"><name>{f.Dir}</name><type>directory</type>{x}</file>");
+    }
+    var toc = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><xar><toc><checksum style=\"sha1\"><offset>0</offset><size>20</size></checksum>" +
+              "<signature style=\"RSA\"><offset>20</offset><size>256</size><KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data><X509Certificate>" +
+              Convert.ToBase64String(cert.RawData) + "</X509Certificate></X509Data></KeyInfo></signature>" + tocFiles + "</toc></xar>";
+    var ztoc = Z(toc);
+    var checksum = SHA1.HashData(ztoc);
+    var heapBytes = heap.ToArray();
+    checksum.CopyTo(heapBytes, 0);
+    key.SignHash(checksum, HashAlgorithmName.SHA1, RSASignaturePadding.Pkcs1).CopyTo(heapBytes, 20);
+
+    var pkgPath = Path.Combine(root, "contoso.pkg");
+    using (var fs = File.Create(pkgPath))
+    {
+        var h = new byte[28];
+        "xar!"u8.CopyTo(h);
+        h[5] = 28; h[7] = 1;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(h.AsSpan(8), (ulong)ztoc.Length);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(h.AsSpan(16), (ulong)toc.Length);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(h.AsSpan(24), 1);
+        fs.Write(h); fs.Write(ztoc); fs.Write(heapBytes); fs.Write("t8lr"u8);
+    }
+
+    var info = MacPackage.ReadPkg(pkgPath);
+    Check(info.Title == "Contoso Notes" && info.MinimumOs == "12.0" && info.Architectures == "arm64,x86_64", "pkg: title, minimum macOS and architectures from Distribution");
+    Check(info.Apps.Count == 1 && info.Apps[0] == new MacBundle("com.contoso.notes", "4.2.1", "/Applications/Contoso Notes.app"),
+          $"pkg: only the default-selected top-level app is detected ({string.Join(", ", info.Apps)})");
+    Check(info.Scripts.SequenceEqual(["postinstall (com.contoso.notes.pkg)"]), "pkg: install scripts listed");
+    Check(info.Signature.Signed && info.Signature.Intact && info.Signature.TeamId == "TEAM123456", "pkg: RSA signature over the TOC checksum verifies");
+    Check(!info.Signature.ChainsToApple && info.Warnings.Any(w => w.Contains("Apple Root CA")), "pkg: a self-made certificate does not pass as Apple's");
+    Check(info.NotarizationStapled, "pkg: stapled notarization ticket found");
+
+    var bytes = File.ReadAllBytes(pkgPath);
+    bytes[28 + ztoc.Length + 300] ^= 0xFF;   // change a byte inside the heap's first file... the TOC still matches,
+    bytes[30] ^= 0xFF;                        // so also corrupt the compressed TOC
+    var tampered = Path.Combine(root, "tampered.pkg");
+    File.WriteAllBytes(tampered, bytes);
+    bool rejected;
+    try { rejected = !MacPackage.ReadPkg(tampered).Signature.Intact; } catch (InvalidDataException) { rejected = true; }
+    Check(rejected, "pkg: a changed table of contents is rejected");
+
+    var real = Environment.GetEnvironmentVariable("PACKPILOT_MAC_PKG");
+    if (!string.IsNullOrEmpty(real))
+    {
+        var r = MacPackage.ReadPkg(real);
+        Console.WriteLine($"      {Path.GetFileName(real)}: '{r.Title}' {r.Version}, apps: {string.Join("; ", r.Apps)}");
+        Console.WriteLine($"      signature: {r.Signature.Summary}; {r.Signature.DeveloperIdKind}; stapled {r.NotarizationStapled}");
+        Console.WriteLine($"      components: {string.Join("; ", r.Components)}");
+        foreach (var w in r.Warnings) Console.WriteLine($"      warning: {w}");
+        Check(r.Signature.Intact && r.Signature.ChainsToApple, $"real pkg {Path.GetFileName(real)} verifies");
+    }
+
+    // PACKPILOT_MAC_DMG=<a.dmg>;<b.dmg> reads real disk images.
+    foreach (var dmg in (Environment.GetEnvironmentVariable("PACKPILOT_MAC_DMG") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
+    {
+        var r = MacPackage.ReadDmg(dmg);
+        Console.WriteLine($"      {Path.GetFileName(dmg)}: '{r.Title}' {r.Version}, min macOS {r.MinimumOs}, {r.Architectures}, apps: {string.Join("; ", r.Apps)}");
+        Console.WriteLine($"      signature: {r.Signature.Summary}; {r.Signature.DeveloperIdKind}; stapled {r.NotarizationStapled}");
+        if (r.ReadError.Length > 0) Console.WriteLine($"      read error: {r.ReadError}");
+        foreach (var w in r.Warnings) Console.WriteLine($"      warning: {w}");
+        Check(r.ReadError.Length > 0 || (r.Apps.Count > 0 && r.Apps.All(a => a.Id.Length > 0 && a.Version.Length > 0)), $"real dmg {Path.GetFileName(dmg)} read");
+        var icon = MacPackage.ReadDmgIcon(dmg);
+        Console.WriteLine($"      icon: {(icon == null ? "none" : $"{icon.Length} byte PNG")}");
+    }
+}
+
+
+// A .pkg project end to end without a Mac: analyze, build (raw encrypted payload), Intune body, kit, and the
+// GitHub runner round trip against a fake GitHub API.
+static async Task MacFlowTest(string root, Action<bool, string> Check)
+{
+    var app = InstallerAnalyzer.Analyze(Path.Combine(root, "contoso.pkg"));
+    Check(app.Kind == InstallerKind.MacPkg && app.Name == "Contoso Notes" && app.Version == "4.2.1" && app.Publisher == "Contoso"
+          && app.MacApps.Count == 1 && app.MacMinimumOs == "12.0", $"mac: analyzer fills name, version, publisher, apps ({app.Name} {app.Version} {app.Publisher})");
+    var proj = new Project { App = app, OutputRoot = Path.Combine(root, "macout") };
+    PackageBuilder.Build(proj);
+    var pkg = IntuneUploader.ReadPackage(proj.PackageFile);
+    Check(proj.Package!.Verified && pkg.UnencryptedSize == new FileInfo(app.SourcePath).Length && proj.Package.Files.Single().StartsWith("contoso.pkg"),
+          "mac: the .pkg itself is the encrypted payload (no zip), verified");
+    var body = IntuneUploader.BuildAppBody(proj);
+    Check(body["@odata.type"]!.GetValue<string>() == "#microsoft.graph.macOSPkgApp" && body["fileName"]!.GetValue<string>() == "contoso.pkg"
+          && body["primaryBundleId"]!.GetValue<string>() == "com.contoso.notes" && body["includedApps"]![0]!["bundleVersion"]!.GetValue<string>() == "4.2.1"
+          && body["minimumSupportedOperatingSystem"]!["v12_0"]!.GetValue<bool>(), "mac: macOSPkgApp body with included apps and minimum OS");
+    Check(IntuneUploader.MacOsFlag("10.15") == "v10_15" && IntuneUploader.MacOsFlag("11") == "v11_0" && IntuneUploader.MacOsFlag("15.2") == "v14_0",
+          "mac: minimum OS flags (capped at v14_0)");
+    proj.App.Kind = InstallerKind.MacDmg;
+    Check(IntuneUploader.BuildAppBody(proj)["@odata.type"]!.GetValue<string>() == "#microsoft.graph.macOSDmgApp", "mac: DMG uses macOSDmgApp");
+    proj.App.Kind = InstallerKind.MacPkg;
+    var guide = File.ReadAllText(Path.Combine(proj.DeployDir, "DEPLOYMENT.md"));
+    Check(guide.Contains("macOS app (PKG)") && guide.Contains("`com.contoso.notes`") && !File.Exists(Path.Combine(proj.DeployDir, "Deploy-ToIntune.ps1")),
+          "mac: deployment kit has portal steps, no Win32 PowerShell");
+    Check(File.ReadAllText(proj.ReportPath).Contains("Mac test"), "mac: report has a Mac test section");
+    proj.App.MacApps = [];
+    Check(PackageBuilder.Validate(proj.App).Any(e => e.Contains("bundle ID")), "mac: building without a bundle ID is refused");
+    proj.App.MacApps = app.Mac!.Apps.ToList();
+
+    // Fake GitHub
+    int port = Random.Shared.Next(40001, 60000);
+    var prefix = $"http://localhost:{port}/";
+    using var listener = new HttpListener();
+    listener.Prefixes.Add(prefix);
+    listener.Start();
+    var log = new List<string>();
+    var puts = new List<string>();
+    JsonNode? dispatch = null;
+    long uploadedBytes = 0;
+    bool released = false, blobGotToken = false;
+    int runPolls = 0;
+    var server = Task.Run(async () =>
+    {
+        while (listener.IsListening)
+        {
+            HttpListenerContext ctx;
+            try { ctx = await listener.GetContextAsync(); } catch { break; }
+            var req = ctx.Request; var path = req.Url!.AbsolutePath; var m = req.HttpMethod;
+            string body = "";
+            if (path.Contains("/assets")) { using var ms = new MemoryStream(); await req.InputStream.CopyToAsync(ms); uploadedBytes = ms.Length; }
+            else body = await new StreamReader(req.InputStream).ReadToEndAsync();
+            string reply = "{}"; int code = 200;
+            var testId = dispatch?["inputs"]?["test_id"]?.GetValue<string>() ?? "";
+            if (m == "GET" && path == "/repos/me/mactest") reply = """{"private":true,"default_branch":"main"}""";
+            else if (m == "GET" && path.Contains("/contents/")) { code = 404; reply = """{"message":"Not Found"}"""; }
+            else if (m == "PUT" && path.Contains("/contents/")) { puts.Add(path); code = 201; }
+            else if (m == "POST" && path == "/repos/me/mactest/releases") { reply = """{"id":7}"""; code = 201; }
+            else if (m == "POST" && path == "/up/repos/me/mactest/releases/7/assets") { reply = """{"id":99}"""; code = 201; }
+            else if (m == "POST" && path.EndsWith("/dispatches")) { dispatch = JsonNode.Parse(body); code = 204; reply = ""; }
+            else if (m == "GET" && path.EndsWith("/workflows/packpilot-mac-test.yml/runs"))
+                reply = $$"""{"workflow_runs":[{"id":1,"display_title":"PackPilot Mac test other"},{"id":55,"display_title":"PackPilot Mac test {{testId}}","html_url":"https://github.example/run/55"}]}""";
+            else if (m == "GET" && path == "/repos/me/mactest/actions/runs/55")
+                reply = ++runPolls < 2 ? """{"status":"in_progress"}""" : """{"status":"completed","conclusion":"success"}""";
+            else if (m == "GET" && path == "/repos/me/mactest/actions/runs/55/artifacts")
+                reply = $$"""{"artifacts":[{"name":"packpilot-mac-test-{{testId}}","archive_download_url":"{{prefix}}dl/art"}]}""";
+            else if (m == "GET" && path == "/dl/art") { code = 302; ctx.Response.RedirectLocation = prefix + "blob/art"; reply = ""; }
+            else if (m == "GET" && path == "/blob/art")
+            {
+                blobGotToken = req.Headers["Authorization"] != null;
+                using var ms = new MemoryStream();
+                using (var z = new ZipArchive(ms, ZipArchiveMode.Create, true))
+                using (var w = new StreamWriter(z.CreateEntry("result.json").Open()))
+                    w.Write("""{"Verdict":"PASS","Where":"GitHub macOS runner (macOS 15.5, arm64)","RunAt":"2026-12-07 20:00:00 UTC","Steps":[{"Step":"Install (installer -pkg)","Ok":true,"Detail":"exit 0"},{"Step":"Detection: com.contoso.notes","Ok":true,"Detail":"Installed"}],"InstallOutput":"installer: The install was successful."}""");
+                ctx.Response.ContentType = "application/zip";
+                var zb = ms.ToArray();
+                ctx.Response.StatusCode = 200;
+                await ctx.Response.OutputStream.WriteAsync(zb);
+                ctx.Response.Close();
+                continue;
+            }
+            else if (m == "DELETE" && path == "/repos/me/mactest/releases/7") { released = true; code = 204; reply = ""; }
+            else { code = 404; reply = $$"""{"message":"unexpected {{m}} {{path}}"}"""; }
+            ctx.Response.StatusCode = code;
+            var bytes = System.Text.Encoding.UTF8.GetBytes(reply);
+            if (bytes.Length > 0) await ctx.Response.OutputStream.WriteAsync(bytes);
+            ctx.Response.Close();
+        }
+    });
+    var runner = new MacRunner("me/mactest", "tok", prefix.TrimEnd('/'), prefix + "up") { PollInterval = TimeSpan.FromMilliseconds(50) };
+    var result = await runner.RunAsync(proj, "macos-15", log.Add, CancellationToken.None);
+    listener.Stop();
+    Check(puts.Count == 2 && puts.Any(x => x.EndsWith(MacRunner.WorkflowPath)) && puts.Any(x => x.EndsWith(MacRunner.ScriptPath)), "mac runner: workflow and script added to the repo");
+    Check(uploadedBytes == new FileInfo(app.SourcePath).Length, "mac runner: the original .pkg is uploaded as a release asset");
+    var expected = JsonNode.Parse(dispatch?["inputs"]?["expected"]?.GetValue<string>() ?? "{}");
+    Check(dispatch?["inputs"]?["asset_id"]?.GetValue<string>() == "99" && expected?["apps"]?[0]?["id"]?.GetValue<string>() == "com.contoso.notes"
+          && expected?["kind"]?.GetValue<string>() == "pkg", "mac runner: workflow started with the asset and expected bundle IDs");
+    Check(result.Verdict == "PASS" && result.Where.Contains("macOS 15.5") && result.Steps.Any(s => s.Step.StartsWith("Detection")) && File.Exists(Path.Combine(result.ResultsFolder, "result.json")),
+          $"mac runner: results downloaded and read ({result.Verdict})");
+    Check(!blobGotToken, "mac runner: the GitHub token is not sent to the artifact storage redirect");
+    Check(released, "mac runner: draft release deleted afterwards");
+}
+
+
+// Real GitHub macOS runner (costs Actions minutes): PACKPILOT_MAC_RUNNER_REPO=owner/name, PACKPILOT_MAC_RUNNER_TOKEN.
+static async Task RealRunnerTest(string repo, string file, string root, Action<bool, string> Check)
+{
+    var app = InstallerAnalyzer.Analyze(file);
+    var proj = new Project { App = app, OutputRoot = Path.Combine(root, "runner-" + Path.GetFileNameWithoutExtension(file)) };
+    PackageBuilder.Build(proj);
+    var runner = new MacRunner(repo, Environment.GetEnvironmentVariable("PACKPILOT_MAC_RUNNER_TOKEN") ?? "");
+    var r = await runner.RunAsync(proj, MacRunner.DefaultRunner, l => Console.WriteLine("      [mac] " + l), CancellationToken.None);
+    foreach (var s in r.Steps) Console.WriteLine($"      {(s.Ok ? "ok  " : "FAIL")} {s.Step}: {s.Detail.Split('\n')[0]}");
+    Check(r.Verdict.StartsWith("PASS"), $"real runner {Path.GetFileName(file)}: {r.Verdict} on {r.Where}");
 }

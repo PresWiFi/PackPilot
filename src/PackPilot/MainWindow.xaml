@@ -24,7 +24,7 @@
       <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="460">
         <Image Source="PackPilot.png" Width="72" Height="72" Margin="0,0,0,16"/>
         <TextBlock Text="Drop an installer here" FontSize="22" FontWeight="SemiBold" HorizontalAlignment="Center"/>
-        <TextBlock Text=".exe, .msi or .ps1" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" Margin="0,4,0,18"/>
+        <TextBlock Text=".exe, .msi or .ps1 for Windows · .pkg or .dmg for Mac" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" Margin="0,4,0,18"/>
         <Button Content="Browse..." Style="{StaticResource Primary}" HorizontalAlignment="Center" HorizontalContentAlignment="Center" Padding="28,10" Click="OnBrowse"/>
         <TextBlock Style="{StaticResource Hint}" TextAlignment="Center" Margin="0,18,0,0"
                    Text="PackPilot works out the silent switches, builds the .intunewin, tests it in Windows Sandbox and can upload it to Intune."/>
@@ -119,7 +119,59 @@
               </ScrollViewer>
             </TabItem>
 
-            <TabItem Header="Detection">
+            <TabItem x:Name="MacTab" Header="macOS" Visibility="Collapsed">
+              <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                  <TextBlock Text="Intune reports the app as installed when these apps are on the Mac. The first one is the primary app." Style="{StaticResource Hint}" Margin="0,0,0,6"/>
+                  <DataGrid x:Name="MacAppsGrid" AutoGenerateColumns="False" CanUserAddRows="True" CanUserDeleteRows="True" HeadersVisibility="Column"
+                            Height="110" GridLinesVisibility="Horizontal" CellEditEnding="OnMacAppsEdited" RowEditEnding="OnMacAppsRowEdited">
+                    <DataGrid.Columns>
+                      <DataGridTextColumn Header="Bundle ID (CFBundleIdentifier)" Binding="{Binding Id}" Width="2*"/>
+                      <DataGridTextColumn Header="Version" Binding="{Binding Version}" Width="*"/>
+                      <DataGridTextColumn Header="Installed at" Binding="{Binding Path}" Width="2*"/>
+                    </DataGrid.Columns>
+                  </DataGrid>
+                  <Grid Margin="0,4,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                      <TextBlock Text="Minimum macOS" Style="{StaticResource Label}"/>
+                      <TextBox x:Name="MacMinOsBox"/>
+                    </StackPanel>
+                    <CheckBox Grid.Column="2" x:Name="MacIgnoreVersionBox" VerticalAlignment="Bottom" Margin="0,0,0,4"
+                              Content="Ignore app version (for apps that update themselves)"/>
+                  </Grid>
+                  <TextBlock Text="What PackPilot checked in the file" Style="{StaticResource Label}" Margin="0,16,0,2"/>
+                  <TextBlock x:Name="MacChecksText" Style="{StaticResource Hint}" Margin="0"/>
+
+                  <TextBlock Text="Test on a GitHub macOS runner" Style="{StaticResource Label}" Margin="0,18,0,2"/>
+                  <TextBlock Style="{StaticResource Hint}" Margin="0,0,0,4" Text="PackPilot uploads the file to a draft release in a private repository you choose, installs it on a fresh GitHub-hosted Mac, checks detection, then deletes the release. Create a fine-grained token for that repository only, with Contents, Actions and Workflows set to read and write."/>
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                      <TextBlock Text="Repository (owner/name)" Style="{StaticResource Label}"/>
+                      <TextBox x:Name="MacRepoBox"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                      <TextBlock Text="Runner image" Style="{StaticResource Label}"/>
+                      <ComboBox x:Name="MacRunnerBox" IsEditable="True">
+                        <ComboBoxItem Content="macos-15"/>
+                        <ComboBoxItem Content="macos-14"/>
+                        <ComboBoxItem Content="macos-26"/>
+                        <ComboBoxItem Content="macos-15-intel"/>
+                      </ComboBox>
+                    </StackPanel>
+                  </Grid>
+                  <TextBlock Text="Token" Style="{StaticResource Label}"/>
+                  <DockPanel>
+                    <Button DockPanel.Dock="Right" Content="Forget" Style="{StaticResource Link}" Click="OnForgetMacToken" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                    <PasswordBox x:Name="MacTokenBox"/>
+                  </DockPanel>
+                  <CheckBox x:Name="MacRememberTokenBox" Content="Remember the token on this PC (encrypted for your Windows account)" Margin="0,6,0,0"/>
+                </StackPanel>
+              </ScrollViewer>
+            </TabItem>
+
+            <TabItem x:Name="DetectionTab" Header="Detection">
               <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel>
                   <TextBlock Text="How Intune tells whether the app is installed." Style="{StaticResource Hint}" Margin="0,0,0,10"/>
@@ -151,7 +203,7 @@
               </ScrollViewer>
             </TabItem>
 
-            <TabItem Header="Uninstall">
+            <TabItem x:Name="UninstallTab" Header="Uninstall">
               <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel>
                   <TextBlock Style="{StaticResource Hint}" Margin="0,0,0,4" Text="Uninstall.ps1 uses the first one filled in: a custom command, the MSI product code, or the Programs and Features name from Detection."/>
@@ -181,29 +233,33 @@
             <TabItem Header="Options">
               <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel>
-                  <TextBlock Text="Package" Style="{StaticResource Label}" Margin="0,0,0,0"/>
-                  <CheckBox x:Name="IncludeFolderBox" Content="Include every file in the installer's folder" Margin="0,4,0,0"/>
-                  <TextBlock x:Name="FolderStatsText" Style="{StaticResource Hint}"/>
+                  <StackPanel x:Name="PackageOptions">
+                    <TextBlock Text="Package" Style="{StaticResource Label}" Margin="0,0,0,0"/>
+                    <CheckBox x:Name="IncludeFolderBox" Content="Include every file in the installer's folder" Margin="0,4,0,0"/>
+                    <TextBlock x:Name="FolderStatsText" Style="{StaticResource Hint}"/>
+                  </StackPanel>
                   <TextBlock Text="Output folder" Style="{StaticResource Label}" Margin="0,12,0,3"/>
                   <DockPanel>
                     <Button DockPanel.Dock="Right" Content="..." Click="OnBrowseOutput" Margin="6,0,0,0" Padding="10,4"/>
                     <TextBox x:Name="OutputBox"/>
                   </DockPanel>
-                  <TextBlock Text="Sandbox test" Style="{StaticResource Label}" Margin="0,18,0,0"/>
-                  <CheckBox x:Name="ReuseBox" Content="Reuse one Sandbox for every test (faster)" Click="OnReuseChanged" Margin="0,4,0,0"/>
-                  <CheckBox x:Name="NoNetworkBox" Content="Test without network"/>
-                  <CheckBox x:Name="SkipUninstallBox" Content="Skip the uninstall test"/>
-                  <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
-                    <TextBlock Text="Install time limit" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                    <TextBox x:Name="TimeoutBox" Width="48"/>
-                    <TextBlock Text="minutes" VerticalAlignment="Center" Margin="6,0,0,0" Foreground="{StaticResource Muted}"/>
+                  <StackPanel x:Name="SandboxOptions">
+                    <TextBlock Text="Sandbox test" Style="{StaticResource Label}" Margin="0,18,0,0"/>
+                    <CheckBox x:Name="ReuseBox" Content="Reuse one Sandbox for every test (faster)" Click="OnReuseChanged" Margin="0,4,0,0"/>
+                    <CheckBox x:Name="NoNetworkBox" Content="Test without network"/>
+                    <CheckBox x:Name="SkipUninstallBox" Content="Skip the uninstall test"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                      <TextBlock Text="Install time limit" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                      <TextBox x:Name="TimeoutBox" Width="48"/>
+                      <TextBlock Text="minutes" VerticalAlignment="Center" Margin="6,0,0,0" Foreground="{StaticResource Muted}"/>
+                    </StackPanel>
                   </StackPanel>
                   <TextBlock x:Name="OptionsSummary" Visibility="Collapsed"/>
                 </StackPanel>
               </ScrollViewer>
             </TabItem>
 
-            <TabItem Header="Intune settings">
+            <TabItem x:Name="IntuneTab" Header="Intune settings">
               <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel>
                   <TextBlock Text="For entering the app by hand in the Intune admin center. Upload to Intune fills these in for you." Style="{StaticResource Hint}" Margin="0,0,0,4"/>
@@ -235,7 +291,7 @@
                 <StackPanel><TextBlock Text="1   Build" Foreground="White" FontWeight="SemiBold"/><TextBlock x:Name="BuildSub" Text="Package, encrypt and verify" Foreground="#DBEAFE" FontSize="11"/></StackPanel>
               </Button>
               <Button x:Name="TestButton" Style="{StaticResource Primary}" Click="OnTest" IsEnabled="False">
-                <StackPanel><TextBlock Text="2   Test in Sandbox" Foreground="White" FontWeight="SemiBold"/><TextBlock x:Name="TestSub" Text="Install, detect, uninstall as SYSTEM" Foreground="#DBEAFE" FontSize="11"/></StackPanel>
+                <StackPanel><TextBlock x:Name="TestTitle" Text="2   Test in Sandbox" Foreground="White" FontWeight="SemiBold"/><TextBlock x:Name="TestSub" Text="Install, detect, uninstall as SYSTEM" Foreground="#DBEAFE" FontSize="11"/></StackPanel>
               </Button>
               <Button x:Name="UploadButton" Style="{StaticResource Primary}" Click="OnUpload" IsEnabled="False" Margin="0">
                 <StackPanel><TextBlock Text="3   Upload to Intune" Foreground="White" FontWeight="SemiBold"/><TextBlock x:Name="UploadSub" Text="Commercial, GCC, GCC High, DoD" Foreground="#DBEAFE" FontSize="11"/></StackPanel>

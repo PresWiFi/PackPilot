@@ -109,7 +109,7 @@ public class IntuneUploader
 
     // ── Lookups ───────────────────────────────────────────────────────────────
     /// <summary>Win32 apps in the tenant with exactly this display name (to offer "update" instead of a duplicate).</summary>
-    public async Task<List<ExistingApp>> FindAppsAsync(string displayName, CancellationToken ct)
+    public async Task<List<ExistingApp>> FindAppsAsync(string displayName, CancellationToken ct, string odataType = "#microsoft.graph.win32LobApp")
     {
         var name = displayName.Replace("'", "''");
         var res = await GraphAsync(HttpMethod.Get,
@@ -117,7 +117,7 @@ public class IntuneUploader
         var list = new List<ExistingApp>();
         foreach (var a in res?["value"]?.AsArray() ?? new JsonArray())
         {
-            if (a?["@odata.type"]?.GetValue<string>() != "#microsoft.graph.win32LobApp") continue;
+            if (a?["@odata.type"]?.GetValue<string>() != odataType) continue;
             DateTime? modified = DateTime.TryParse(a["lastModifiedDateTime"]?.GetValue<string>(), out var d) ? d : null;
             list.Add(new ExistingApp(a["id"]!.GetValue<string>(), a["displayName"]!.GetValue<string>(), a["displayVersion"]?.GetValue<string>(), modified));
         }
@@ -136,7 +136,78 @@ public class IntuneUploader
     }
 
     // ── The app body ──────────────────────────────────────────────────────────
+    /// <summary>The Graph type of the app: Win32, or macOS PKG / DMG.</summary>
+    public static string AppType(AppDefinition a) => a.Kind switch
+    {
+        InstallerKind.MacPkg => "macOSPkgApp",
+        InstallerKind.MacDmg => "macOSDmgApp",
+        _ => "win32LobApp",
+    };
+
+    public static string AppTypeLabel(AppDefinition a) => a.Kind switch
+    {
+        InstallerKind.MacPkg => "macOS app (PKG)",
+        InstallerKind.MacDmg => "macOS app (DMG)",
+        _ => "Win32 app",
+    };
+
     public static JsonObject BuildAppBody(Project p)
+    {
+        var body = p.App.IsMac ? BuildMacBody(p) : BuildWin32Body(p);
+        // Left out when there is no logo, so updating an app keeps the logo it has.
+        if (p.Logo is { Length: > 0 })
+            body["largeIcon"] = new JsonObject
+            {
+                ["@odata.type"] = "#microsoft.graph.mimeContent",
+                ["type"] = "image/png",
+                ["value"] = Convert.ToBase64String(p.Logo),
+            };
+        return body;
+    }
+
+    /// <summary>Graph's macOSMinimumOperatingSystem flags go up to v14_0; a newer requirement is capped there.</summary>
+    public static string MacOsFlag(string version)
+    {
+        var parts = (version ?? "").Split('.');
+        int major = int.TryParse(parts[0], out var m) ? m : 11, minor = parts.Length > 1 && int.TryParse(parts[1], out var n) ? n : 0;
+        if (major >= 11) return $"v{Math.Min(major, 14)}_0";
+        return $"v10_{Math.Clamp(minor, 7, 15)}";
+    }
+
+    static JsonObject BuildMacBody(Project p)
+    {
+        var a = p.App;
+        var included = new JsonArray(a.MacApps.Select(b => (JsonNode)new JsonObject
+        {
+            ["@odata.type"] = "#microsoft.graph.macOSIncludedApp",
+            ["bundleId"] = b.Id,
+            ["bundleVersion"] = b.Version,
+        }).ToArray());
+        var primary = a.MacApps.FirstOrDefault();
+        return new JsonObject
+        {
+            ["@odata.type"] = "#microsoft.graph." + AppType(a),
+            ["displayName"] = a.Name,
+            ["description"] = a.Description.Length > 0 ? a.Description : a.Name,
+            ["publisher"] = a.Publisher.Length > 0 ? a.Publisher : "Unknown publisher",
+            ["developer"] = "",
+            ["owner"] = "",
+            ["notes"] = $"Packaged with PackPilot. Source: {a.SetupFileName} (SHA-256 {a.SourceSha256}).",
+            ["isFeatured"] = false,
+            ["fileName"] = a.SetupFileName,
+            ["primaryBundleId"] = primary?.Id ?? "",
+            ["primaryBundleVersion"] = primary?.Version ?? "",
+            ["includedApps"] = included,
+            ["ignoreVersionDetection"] = a.MacIgnoreVersion,
+            ["minimumSupportedOperatingSystem"] = new JsonObject
+            {
+                ["@odata.type"] = "#microsoft.graph.macOSMinimumOperatingSystem",
+                [MacOsFlag(a.MacMinimumOs)] = true,
+            },
+        };
+    }
+
+    static JsonObject BuildWin32Body(Project p)
     {
         var a = p.App;
         var returnCodes = new JsonArray(DeploymentKit.ReturnCodes.Select(r => (JsonNode)new JsonObject
@@ -173,14 +244,6 @@ public class IntuneUploader
             ["detectionRules"] = new JsonArray(DetectionRule(p)),
             ["msiInformation"] = null,
         };
-        // Left out when there is no logo, so updating an app keeps the logo it has.
-        if (p.Logo is { Length: > 0 })
-            body["largeIcon"] = new JsonObject
-            {
-                ["@odata.type"] = "#microsoft.graph.mimeContent",
-                ["type"] = "image/png",
-                ["value"] = Convert.ToBase64String(p.Logo),
-            };
         return body;
     }
 
@@ -249,19 +312,20 @@ public class IntuneUploader
         }
         else
         {
-            log("Creating the Win32 app...");
+            log($"Creating the {AppTypeLabel(p.App)}...");
             var created = await GraphAsync(HttpMethod.Post, "deviceAppManagement/mobileApps", body, ct);
             appId = created!["id"]!.GetValue<string>();
             log($"Created app {appId}.");
         }
 
-        var appPath = $"deviceAppManagement/mobileApps/{appId}/microsoft.graph.win32LobApp";
+        var type = AppType(p.App);
+        var appPath = $"deviceAppManagement/mobileApps/{appId}/microsoft.graph.{type}";
         var cv = await GraphAsync(HttpMethod.Post, $"{appPath}/contentVersions", new JsonObject(), ct);
         var cvId = cv!["id"]!.GetValue<string>();
         var file = await GraphAsync(HttpMethod.Post, $"{appPath}/contentVersions/{cvId}/files", new JsonObject
         {
             ["@odata.type"] = "#microsoft.graph.mobileAppContentFile",
-            ["name"] = Path.GetFileName(p.PackageFile),
+            ["name"] = p.App.IsMac ? p.App.SetupFileName : Path.GetFileName(p.PackageFile),
             ["size"] = pkg.UnencryptedSize,
             ["sizeEncrypted"] = pkg.EncryptedSize,
             ["manifest"] = null,
@@ -282,13 +346,13 @@ public class IntuneUploader
 
         await GraphAsync(HttpMethod.Patch, $"deviceAppManagement/mobileApps/{appId}", new JsonObject
         {
-            ["@odata.type"] = "#microsoft.graph.win32LobApp",
+            ["@odata.type"] = "#microsoft.graph." + type,
             ["committedContentVersion"] = cvId,
         }, ct);
         log("Upload committed.");
 
         if (opt.Intent == AssignIntent.None) return new UploadResult(appId, Describe(opt), []);
-        return await AssignAsync(appId, opt, log, ct);
+        return await AssignAsync(appId, opt, p.App.IsMac, log, ct);
     }
 
     public static string Describe(UploadOptions o) => o.Intent == AssignIntent.None ? "not assigned"
@@ -315,7 +379,7 @@ public class IntuneUploader
     /// One assignment per target. Targets the app already has (when updating an existing app) are left as they are,
     /// since Intune allows one assignment per group. A failed target is logged and the rest still go through.
     /// </summary>
-    async Task<UploadResult> AssignAsync(string appId, UploadOptions o, Action<string> log, CancellationToken ct)
+    async Task<UploadResult> AssignAsync(string appId, UploadOptions o, bool mac, Action<string> log, CancellationToken ct)
     {
         // Existing targets, keyed by group ID, or by target type for all devices / all users.
         var existing = new HashSet<string>();
@@ -343,7 +407,7 @@ public class IntuneUploader
             if (existing.Contains(key)) { log($"Already assigned to {label}; left as is."); skipped.Add(name); continue; }
             try
             {
-                await PostAssignmentAsync(appId, intent, target, ct);
+                await PostAssignmentAsync(appId, intent, target, mac, ct);
                 log($"Assigned as {intent} to {label}.");
                 done.Add(name);
             }
@@ -361,7 +425,8 @@ public class IntuneUploader
         return new UploadResult(appId, string.Join("; ", parts), failed);
     }
 
-    async Task PostAssignmentAsync(string appId, string intent, JsonObject target, CancellationToken ct)
+    /// <summary>Win32 assignments carry install settings; macOS PKG/DMG assignments have none.</summary>
+    async Task PostAssignmentAsync(string appId, string intent, JsonObject target, bool mac, CancellationToken ct)
     {
         target["deviceAndAppManagementAssignmentFilterId"] = null;
         target["deviceAndAppManagementAssignmentFilterType"] = "none";
@@ -371,7 +436,7 @@ public class IntuneUploader
             ["intent"] = intent,
             ["source"] = "direct",
             ["target"] = target,
-            ["settings"] = new JsonObject
+            ["settings"] = mac ? null : new JsonObject
             {
                 ["@odata.type"] = "#microsoft.graph.win32LobAppAssignmentSettings",
                 ["notifications"] = "showAll",
