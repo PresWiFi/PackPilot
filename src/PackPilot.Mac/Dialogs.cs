@@ -22,7 +22,7 @@ public static class Dialogs
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
         };
         var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
-        foreach (var b in buttons.Reverse())
+        foreach (var b in Enumerable.Reverse(buttons))
         {
             var btn = new Button { Content = b, MinWidth = 90, HorizontalContentAlignment = HorizontalAlignment.Center, IsDefault = b == buttons[0] };
             if (b == buttons[0]) btn.Classes.Add("primary");
