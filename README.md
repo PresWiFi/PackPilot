@@ -2,7 +2,7 @@
 
 Packages, tests and uploads Intune Win32 apps from Windows: `.exe`, `.msi` or `.ps1`.
 
-For Mac apps (`.pkg`, `.dmg`) use **[PackPilot for Mac](docs/MAC.md)**, which runs on a Mac and tests the install there.
+For Mac apps (`.pkg`, `.dmg`) and shell scripts use **[PackPilot for Mac](docs/MAC.md)**, which runs on a Mac and tests the install there.
 
 > **Status:** Intune upload is in testing. Use a test tenant or pilot group.
 

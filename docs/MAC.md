@@ -1,6 +1,6 @@
 # PackPilot for Mac
 
-Packages, tests and uploads Intune macOS apps on a Mac: `.pkg` and `.dmg`.
+Packages, tests and uploads Intune macOS apps and shell scripts on a Mac: `.pkg`, `.dmg`, and `.sh`, `.zsh`, `.bash` or `.command` scripts.
 
 > **Status:** in testing. Use a test tenant or pilot group, and [open an issue](https://github.com/PresWiFi/PackPilot/issues) if something goes wrong.
 
@@ -9,7 +9,8 @@ Packages, tests and uploads Intune macOS apps on a Mac: `.pkg` and `.dmg`.
 - **DMG to PKG:** a drag-and-drop `.dmg` is turned into an unsigned component `.pkg` that installs the app to /Applications, using the bundled `Bash/Convert-DmgToIntunePkg.sh`. The app keeps its own code signature. **Convert a folder of DMGs** runs `Bash/Convert-DmgDirectoryToIntunePkg.sh` on a folder (recursive; each `.pkg` goes beside its `.dmg`). Untick **Convert DMGs to PKG** to upload a DMG as is.
 - **Reads the package:** apps Intune detects (bundle ID, version, path), minimum macOS, architectures, install scripts, Developer ID signature and stapled notarization ticket.
 - **Tests on this Mac:** checks the signature and Gatekeeper (`pkgutil`, `spctl`, `codesign`, `stapler` if the developer tools are installed), installs it as root (`installer -pkg`, or copies each `.app` to /Applications for a DMG), then checks each bundle ID and version the way Intune does. By default it removes the app bundles it installed and forgets the package receipt afterwards; files that install scripts put elsewhere stay.
-- **Uploads to Intune** as a macOS app (PKG) or (DMG) through Microsoft Graph (Commercial/GCC, GCC High, DoD, China), with logo and assignments.
+- **Shell scripts:** a script becomes an Intune macOS shell script (Devices > Scripts > macOS) with its run-as account (root or signed-in user), frequency, retries and notification setting. PackPilot checks for a `#!` line (Intune needs one), CRLF line endings and a byte order mark (both removed when it builds), and `sudo` or `read`, which don't work under Intune. The test runs the script on this Mac as root or as you, with a syntax check first for sh, bash and zsh, and passes when it exits with 0. The script makes its real changes to the Mac, and nothing is undone.
+- **Uploads to Intune** as a macOS app (PKG) or (DMG), or a macOS shell script, through Microsoft Graph (Commercial/GCC, GCC High, DoD, China), with logo and assignments. Sign-in asks for `DeviceManagementApps.ReadWrite.All`, `Group.Read.All` and `DeviceManagementConfiguration.ReadWrite.All` (for scripts); an admin consents once.
 - **Deployment kit and report:** `Deploy/DEPLOYMENT.md` (admin center steps), `Deploy/intune-app.json`, `Report.html`.
 
 ## Install
@@ -27,9 +28,9 @@ macOS 12 or later. A build made on Linux or Windows (`./build-mac.sh` writes a `
 ## How to use
 
 1. Drop a `.pkg` or `.dmg` on the window. For a DMG with several apps, pick the one to package.
-2. Check the name, version, bundle IDs and minimum macOS.
+2. Check the name, version, bundle IDs and minimum macOS. For a script: the run-as account, frequency and retries.
 3. **Build.**
-4. **Test on this Mac.** macOS asks for your password to install (and again to remove). If the app is already installed, the test says so: remove it first, or test on another Mac.
+4. **Test on this Mac.** macOS asks for your password to install (and again to remove). If the app is already installed, the test says so: remove it first, or test on another Mac. A script that runs as root also asks for your password.
 5. **Upload to Intune.**
 
 Projects go to `~/Downloads/PackPilot/<App>_<Version>/`; converted packages to `~/Downloads/PackPilot/Converted/`. Settings: `~/Library/Application Support/PackPilot/settings.json`.
@@ -50,3 +51,4 @@ On a Mac the script also ad-hoc signs the app. The code is in `src/PackPilot.Mac
 - Intune's minimum macOS setting stops at 14; newer minimums are sent as 14.
 - The test runs on your Mac, not a clean one. Software already installed can change the result.
 - Intune has no uninstall for macOS PKG/DMG apps, so uninstall isn't tested.
+- A script test runs the script once. Frequency and retries only happen in Intune.

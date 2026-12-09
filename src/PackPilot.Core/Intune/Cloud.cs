@@ -20,9 +20,16 @@ public record Cloud(string Id, string Name, string LoginHost, string GraphHost, 
     /// <summary>Delegated permissions PackPilot asks for: manage apps, and read groups to pick an assignment.</summary>
     public string[] Scopes => new[] { $"{GraphHost}/DeviceManagementApps.ReadWrite.All", $"{GraphHost}/Group.Read.All" };
 
+    /// <summary>PackPilot for Mac also uploads macOS shell scripts, which need the device configuration permission.</summary>
+    public string[] MacScopes => Scopes.Append($"{GraphHost}/DeviceManagementConfiguration.ReadWrite.All").ToArray();
+
     /// <summary>The app's page in the Intune admin center, when this cloud has a known portal.</summary>
     public string? AppPortalUrl(string appId) =>
         PortalHost == null ? null : $"{PortalHost}/#view/Microsoft_Intune_Apps/SettingsMenu/~/0/appId/{appId}";
+
+    /// <summary>The macOS shell scripts list in the Intune admin center.</summary>
+    public string? ScriptPortalUrl() =>
+        PortalHost == null ? null : $"{PortalHost}/#view/Microsoft_Intune_DeviceSettings/DevicesMacOsMenu/~/shellScripts";
 
     public override string ToString() => Name;
 

@@ -141,6 +141,7 @@ public class IntuneUploader
     {
         InstallerKind.MacPkg => "macOSPkgApp",
         InstallerKind.MacDmg => "macOSDmgApp",
+        InstallerKind.MacScript => "deviceShellScript",
         _ => "win32LobApp",
     };
 
@@ -148,6 +149,7 @@ public class IntuneUploader
     {
         InstallerKind.MacPkg => "macOS app (PKG)",
         InstallerKind.MacDmg => "macOS app (DMG)",
+        InstallerKind.MacScript => "macOS shell script",
         _ => "Win32 app",
     };
 
@@ -300,6 +302,7 @@ public class IntuneUploader
     public async Task<UploadResult> UploadAsync(Project p, UploadOptions opt, Action<string> log, Action<double> progress, CancellationToken ct)
     {
         if (p.Package == null || !File.Exists(p.PackageFile)) throw new InvalidOperationException("Build the package first.");
+        if (p.App.IsMacScript) return await UploadScriptAsync(p, opt, log, progress, ct);
         var pkg = ReadPackage(p.PackageFile);
         var body = BuildAppBody(p);
 
@@ -526,6 +529,124 @@ public class IntuneUploader
                 await Task.Delay(TimeSpan.FromSeconds(3 * attempt), ct);
             }
         }
+    }
+
+    // ── macOS shell scripts ───────────────────────────────────────────────────
+    const string ScriptsPath = "deviceManagement/deviceShellScripts";
+
+    /// <summary>macOS shell scripts in the tenant with exactly this name.</summary>
+    public async Task<List<ExistingApp>> FindScriptsAsync(string displayName, CancellationToken ct)
+    {
+        var list = new List<ExistingApp>();
+        string? path = $"{ScriptsPath}?$select=id,displayName,lastModifiedDateTime";
+        while (path != null)
+        {
+            var res = await GraphAsync(HttpMethod.Get, path, null, ct);
+            foreach (var s in res?["value"]?.AsArray() ?? new JsonArray())
+            {
+                if (!string.Equals(s?["displayName"]?.GetValue<string>(), displayName, StringComparison.OrdinalIgnoreCase)) continue;
+                DateTime? modified = DateTime.TryParse(s!["lastModifiedDateTime"]?.GetValue<string>(), out var d) ? d : null;
+                list.Add(new ExistingApp(s["id"]!.GetValue<string>(), s["displayName"]!.GetValue<string>(), null, modified));
+            }
+            var next = res?["@odata.nextLink"]?.GetValue<string>();
+            path = next != null && next.StartsWith(GraphUrl("")) ? next[GraphUrl("").Length..] : null;
+        }
+        return list;
+    }
+
+    public static JsonObject BuildScriptBody(Project p)
+    {
+        var a = p.App;
+        return new JsonObject
+        {
+            ["@odata.type"] = "#microsoft.graph.deviceShellScript",
+            ["displayName"] = a.Name,
+            ["description"] = a.Description,
+            ["fileName"] = a.SetupFileName,
+            ["scriptContent"] = Convert.ToBase64String(File.ReadAllBytes(p.PackageFile)),
+            ["runAsAccount"] = a.MacScriptRunAsUser ? "user" : "system",
+            ["blockExecutionNotifications"] = a.MacScriptHideNotifications,
+            ["executionFrequency"] = a.MacScriptFrequency.Length > 0 ? a.MacScriptFrequency : "PT0S",
+            ["retryCount"] = a.MacScriptRetries,
+            ["roleScopeTagIds"] = new JsonArray("0"),
+        };
+    }
+
+    async Task<UploadResult> UploadScriptAsync(Project p, UploadOptions opt, Action<string> log, Action<double> progress, CancellationToken ct)
+    {
+        var body = BuildScriptBody(p);
+        string id;
+        if (opt.ExistingAppId != null)
+        {
+            id = opt.ExistingAppId;
+            body.Remove("roleScopeTagIds");   // keep the scope tags the script has
+            log($"Updating the existing script ({id})...");
+            await GraphAsync(HttpMethod.Patch, $"{ScriptsPath}/{id}", body, ct);
+        }
+        else
+        {
+            log("Creating the macOS shell script...");
+            var created = await GraphAsync(HttpMethod.Post, ScriptsPath, body, ct);
+            id = created!["id"]!.GetValue<string>();
+            log($"Created script {id}.");
+        }
+        progress(1);
+        if (opt.Intent == AssignIntent.None) return new UploadResult(id, "not assigned", []);
+        return await AssignScriptAsync(id, opt, log, ct);
+    }
+
+    /// <summary>
+    /// Graph replaces a script's assignments as a whole, so the ones it has are sent again with the new ones.
+    /// Scripts have no intent: an assigned script runs on the targeted Macs.
+    /// </summary>
+    async Task<UploadResult> AssignScriptAsync(string id, UploadOptions o, Action<string> log, CancellationToken ct)
+    {
+        var current = new List<JsonNode>();
+        var existing = new HashSet<string>();
+        if (o.ExistingAppId != null)
+        {
+            var res = await GraphAsync(HttpMethod.Get, $"{ScriptsPath}/{id}/assignments", null, ct);
+            foreach (var a in res?["value"]?.AsArray() ?? new JsonArray())
+            {
+                if (a?["target"] is not JsonObject t) continue;
+                current.Add(t.DeepClone());
+                existing.Add(t["groupId"]?.GetValue<string>() ?? t["@odata.type"]?.GetValue<string>() ?? "");
+            }
+        }
+        bool isGroup = o.Target == AssignTarget.Group;
+        var targets = isGroup
+            ? o.Groups.Select(g => (Target: TargetFor(o.Target, g.Id), Key: g.Id, Name: g.DisplayName)).ToList()
+            : [(Target: TargetFor(o.Target, null), Key: TargetFor(o.Target, null)["@odata.type"]!.GetValue<string>(),
+                Name: o.Target == AssignTarget.AllDevices ? "all devices" : "all users")];
+        var added = targets.Where(t => !existing.Contains(t.Key)).ToList();
+        var skipped = targets.Where(t => existing.Contains(t.Key)).Select(t => t.Name).ToList();
+        foreach (var s in skipped) log($"Already assigned to {Targets([s], isGroup)}; left as is.");
+
+        var parts = new List<string>();
+        var failed = new List<string>();
+        if (added.Count > 0)
+        {
+            var all = new JsonArray(current.Concat(added.Select(t => (JsonNode)t.Target)).Select(t => (JsonNode)new JsonObject
+            {
+                ["@odata.type"] = "#microsoft.graph.deviceManagementScriptAssignment",
+                ["target"] = t,
+            }).ToArray());
+            try
+            {
+                await GraphAsync(HttpMethod.Post, $"{ScriptsPath}/{id}/assign", new JsonObject { ["deviceManagementScriptAssignments"] = all }, ct);
+                var names = added.Select(t => t.Name).ToList();
+                log($"Assigned to {Targets(names, isGroup)}.");
+                parts.Add($"assigned to {Targets(names, isGroup)}");
+            }
+            catch (GraphException ex)
+            {
+                failed = added.Select(t => t.Name).ToList();
+                log($"Could not assign: {ex.Message}");
+                parts.Add($"assignment FAILED for {Targets(failed, isGroup)}");
+            }
+        }
+        if (skipped.Count > 0) parts.Add($"already assigned to {Targets(skipped, isGroup)}");
+        return new UploadResult(id, string.Join("; ", parts), failed);
     }
 
     // ── Package details Intune needs ─────────────────────────────────────────

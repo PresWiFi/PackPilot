@@ -6,6 +6,7 @@ namespace PackPilot.Core.Intune;
 public sealed class GraphSession
 {
     readonly IPublicClientApplication _app;
+    readonly string[] _scopes;
     IAccount? _account;
 
     public Cloud Cloud { get; }
@@ -15,9 +16,11 @@ public sealed class GraphSession
     public string? TenantId { get; private set; }
     public bool SignedIn => _account != null;
 
-    public GraphSession(Cloud cloud, string? tenant, string? clientId)
+    /// <param name="scopes">Permissions to ask for; <see cref="Cloud.Scopes"/> when null.</param>
+    public GraphSession(Cloud cloud, string? tenant, string? clientId, string[]? scopes = null)
     {
         Cloud = cloud;
+        _scopes = scopes ?? cloud.Scopes;
         Tenant = string.IsNullOrWhiteSpace(tenant) ? "organizations" : tenant.Trim();
         ClientId = string.IsNullOrWhiteSpace(clientId) ? Cloud.DefaultClientId : clientId.Trim();
         _app = PublicClientApplicationBuilder.Create(ClientId)
@@ -29,7 +32,7 @@ public sealed class GraphSession
     /// <summary>Opens the browser for sign-in (and consent, the first time).</summary>
     public async Task SignInAsync(CancellationToken ct)
     {
-        var r = await _app.AcquireTokenInteractive(Cloud.Scopes)
+        var r = await _app.AcquireTokenInteractive(_scopes)
             .WithPrompt(Prompt.SelectAccount)
             .WithUseEmbeddedWebView(false)
             .ExecuteAsync(ct);
@@ -44,11 +47,11 @@ public sealed class GraphSession
         if (_account == null) throw new InvalidOperationException("Sign in first.");
         try
         {
-            return (await _app.AcquireTokenSilent(Cloud.Scopes, _account).ExecuteAsync(ct)).AccessToken;
+            return (await _app.AcquireTokenSilent(_scopes, _account).ExecuteAsync(ct)).AccessToken;
         }
         catch (MsalUiRequiredException)
         {
-            var r = await _app.AcquireTokenInteractive(Cloud.Scopes).WithAccount(_account).WithUseEmbeddedWebView(false).ExecuteAsync(ct);
+            var r = await _app.AcquireTokenInteractive(_scopes).WithAccount(_account).WithUseEmbeddedWebView(false).ExecuteAsync(ct);
             _account = r.Account;
             return r.AccessToken;
         }

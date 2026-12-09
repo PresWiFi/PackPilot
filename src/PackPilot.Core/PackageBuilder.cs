@@ -9,7 +9,15 @@ public static class PackageBuilder
     {
         var errors = new List<string>();
         if (!File.Exists(a.SourcePath)) errors.Add($"The installer file is missing: {a.SourcePath}");
-        if (string.IsNullOrWhiteSpace(a.Name)) errors.Add("Enter an app name.");
+        if (string.IsNullOrWhiteSpace(a.Name)) errors.Add(a.IsMacScript ? "Enter a script name." : "Enter an app name.");
+        if (a.IsMacScript)
+        {
+            if (File.Exists(a.SourcePath) && Mac.MacScript.Shebang(File.ReadAllText(a.SourcePath)) == null)
+                errors.Add("The script has no #! line (e.g. #!/bin/zsh). Intune needs it to know which shell runs the script.");
+            if (a.MacScriptRetries is < 0 or > 3) errors.Add("Retries can be 0 to 3.");
+            if (!Mac.MacScript.Frequencies.Any(f => f.Iso == a.MacScriptFrequency)) errors.Add("Pick a script frequency from the list.");
+            return errors;
+        }
         if (string.IsNullOrWhiteSpace(a.Version)) errors.Add("Enter a version.");
         if (a.IsMac)
         {
@@ -49,6 +57,7 @@ public static class PackageBuilder
         p.Note($"Building {a.Name} {a.Version} in {p.Folder}");
         Directory.CreateDirectory(p.Folder);
         if (a.IsMac) { BuildMac(p, ct); return; }
+        if (a.IsMacScript) { BuildMacScript(p); return; }
 
         // 1. Stage the source folder.
         if (Directory.Exists(p.SourceDir)) Directory.Delete(p.SourceDir, true);
@@ -117,6 +126,38 @@ public static class PackageBuilder
         p.Package = IntuneWin.BuildRaw(a.SourcePath, p.PackageFile, a.Name, p.Note, ct);
         p.Note($"Encrypted {a.SetupFileName} for Intune ({Util.FormatSize(p.Package.UnencryptedContentSize)}).");
         p.Note("Verified the package: " + string.Join("; ", p.Package.VerifyChecks) + ".");
+        DeploymentKit.Write(p);
+        p.Note("Wrote the deployment kit (DEPLOYMENT.md, intune-app.json).");
+        p.BuiltFingerprint = p.Fingerprint();
+        Finish(p);
+    }
+
+    /// <summary>
+    /// A macOS shell script goes to Intune as text. The build writes the copy that gets uploaded: LF line endings and no
+    /// byte order mark, either of which makes the script fail on the Mac.
+    /// </summary>
+    static void BuildMacScript(Project p)
+    {
+        var a = p.App;
+        if (Directory.Exists(p.SourceDir)) Directory.Delete(p.SourceDir, true);
+        if (Directory.Exists(p.PackageDir)) Directory.Delete(p.PackageDir, true);
+        Directory.CreateDirectory(p.PackageDir);
+        var original = File.ReadAllBytes(a.SourcePath);
+        var text = Mac.MacScript.Normalize(original);
+        File.WriteAllText(p.PackageFile, text, new System.Text.UTF8Encoding(false));
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(p.PackageFile, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        var checks = new List<string> { $"#!{Mac.MacScript.Shebang(text)}", "LF line endings", "no byte order mark" };
+        var size = new FileInfo(p.PackageFile).Length;
+        p.Package = new IntuneWinInfo
+        {
+            PackagePath = p.PackageFile, PackageSize = size, PackageSha256 = Util.Sha256File(p.PackageFile),
+            UnencryptedContentSize = size, Files = { a.SetupFileName }, Verified = true, VerifyChecks = checks, BuiltAt = DateTime.Now,
+        };
+        p.Note(original.Length == size && System.Text.Encoding.UTF8.GetString(original) == text
+            ? $"Copied {a.SetupFileName} for upload ({Util.FormatSize(size)}); it needed no changes."
+            : $"Wrote {a.SetupFileName} for upload with LF line endings and no byte order mark ({Util.FormatSize(size)}).");
         DeploymentKit.Write(p);
         p.Note("Wrote the deployment kit (DEPLOYMENT.md, intune-app.json).");
         p.BuiltFingerprint = p.Fingerprint();

@@ -11,10 +11,10 @@
         <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
           <Image Source="avares://PackPilot/Assets/PackPilot.png" Width="28" Height="28" />
           <TextBlock Text="PackPilot" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" />
-          <TextBlock Text="Intune macOS apps" Classes="muted" VerticalAlignment="Center" />
+          <TextBlock Text="Intune macOS apps and scripts" Classes="muted" VerticalAlignment="Center" />
         </StackPanel>
         <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-          <Button x:Name="OpenButton" Content="Open .pkg or .dmg..." Click="OnBrowse" />
+          <Button x:Name="OpenButton" Content="Open .pkg, .dmg or script..." Click="OnBrowse" />
           <Button x:Name="ConvertFolderButton" Content="Convert a folder of DMGs..." Click="OnConvertFolder" />
           <Button x:Name="OpenProjectButton" Content="Open project..." Click="OnOpenProject" />
         </StackPanel>
@@ -39,8 +39,8 @@
         <StackPanel>
           <Border x:Name="DropZone" Classes="card" DragDrop.AllowDrop="True" Background="#EFF6FF" BorderBrush="#93C5FD" Padding="18">
             <StackPanel Spacing="4">
-              <TextBlock x:Name="DropTitle" Classes="h" Text="Drop a .pkg or .dmg here" />
-              <TextBlock x:Name="DropSub" Classes="muted" Text="Or use Open. A drag-and-drop .dmg is turned into a .pkg with Convert-DmgToIntunePkg.sh." />
+              <TextBlock x:Name="DropTitle" Classes="h" Text="Drop a .pkg, .dmg or shell script here" />
+              <TextBlock x:Name="DropSub" Classes="muted" Text="Or use Open. A .dmg is turned into a .pkg with Convert-DmgToIntunePkg.sh. A .sh, .zsh, .bash or .command file becomes an Intune macOS shell script." />
               <CheckBox x:Name="ConvertDmgBox" Content="Convert DMGs to PKG" IsChecked="True" Margin="0,6,0,0"
                         ToolTip.Tip="Off: upload the DMG itself as an Intune macOS app (DMG)." />
             </StackPanel>
@@ -56,21 +56,24 @@
 
             <Border Classes="card">
               <StackPanel>
-                <TextBlock Classes="h" Text="App information" />
+                <TextBlock x:Name="InfoHeading" Classes="h" Text="App information" />
                 <Grid ColumnDefinitions="*,12,*">
                   <StackPanel Grid.Column="0">
                     <TextBlock Classes="label" Text="Name" />
                     <TextBox x:Name="NameBox" />
                   </StackPanel>
                   <StackPanel Grid.Column="2">
-                    <TextBlock Classes="label" Text="Version" />
+                    <TextBlock x:Name="VersionLabel" Classes="label" Text="Version" />
                     <TextBox x:Name="VersionBox" />
                   </StackPanel>
                 </Grid>
-                <TextBlock Classes="label" Text="Publisher" />
-                <TextBox x:Name="PublisherBox" />
+                <StackPanel x:Name="PublisherPanel">
+                  <TextBlock Classes="label" Text="Publisher" />
+                  <TextBox x:Name="PublisherBox" />
+                </StackPanel>
                 <TextBlock Classes="label" Text="Description" />
                 <TextBox x:Name="DescriptionBox" AcceptsReturn="True" TextWrapping="Wrap" Height="60" />
+                <StackPanel x:Name="LogoPanel">
                 <TextBlock Classes="label" Text="Logo" />
                 <StackPanel Orientation="Horizontal" Spacing="10">
                   <Border Width="56" Height="56" Background="#F1F5F9" CornerRadius="6">
@@ -79,10 +82,40 @@
                   <Button Content="Choose..." Click="OnChooseLogo" VerticalAlignment="Center" />
                   <Button Content="Remove" Click="OnRemoveLogo" VerticalAlignment="Center" />
                 </StackPanel>
+                </StackPanel>
               </StackPanel>
             </Border>
 
-            <Border Classes="card">
+            <Border x:Name="ScriptCard" Classes="card" IsVisible="False">
+              <StackPanel>
+                <TextBlock Classes="h" Text="Script settings" />
+                <TextBlock Classes="muted" Margin="0,4,0,0" TextWrapping="Wrap"
+                           Text="Intune runs the script at the Mac's next check-in and reports its exit code: 0 is success. There is no detection rule." />
+                <Grid ColumnDefinitions="*,12,*">
+                  <StackPanel Grid.Column="0">
+                    <TextBlock Classes="label" Text="Run as" />
+                    <ComboBox x:Name="RunAsBox" HorizontalAlignment="Stretch" SelectedIndex="0">
+                      <ComboBoxItem Content="Root (default)" />
+                      <ComboBoxItem Content="Signed-in user" />
+                    </ComboBox>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2">
+                    <TextBlock Classes="label" Text="Max retries if it fails" />
+                    <ComboBox x:Name="RetriesBox" HorizontalAlignment="Stretch" SelectedIndex="0">
+                      <ComboBoxItem Content="Not configured" />
+                      <ComboBoxItem Content="1" />
+                      <ComboBoxItem Content="2" />
+                      <ComboBoxItem Content="3" />
+                    </ComboBox>
+                  </StackPanel>
+                </Grid>
+                <TextBlock Classes="label" Text="Script frequency" />
+                <ComboBox x:Name="FrequencyBox" HorizontalAlignment="Stretch" />
+                <CheckBox x:Name="HideNotificationsBox" Content="Hide script notifications on devices" Margin="0,8,0,0" />
+              </StackPanel>
+            </Border>
+
+            <Border x:Name="DetectionCard" Classes="card">
               <StackPanel>
                 <TextBlock Classes="h" Text="Detection and requirements" />
                 <TextBlock Classes="muted" Margin="0,4,0,0"
@@ -125,7 +158,7 @@
         <Border Classes="card">
           <StackPanel Spacing="6">
             <Button x:Name="TestButton" Classes="primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="OnTest" Content="2   Test on this Mac" />
-            <TextBlock Classes="muted" Text="Installs it here as Intune would (asks for your password), then checks signature, Gatekeeper and detection." />
+            <TextBlock x:Name="TestHint" Classes="muted" TextWrapping="Wrap" Text="Installs it here as Intune would (asks for your password), then checks signature, Gatekeeper and detection." />
             <CheckBox x:Name="RemoveAfterBox" Content="Remove the app after the test" IsChecked="True" />
             <Border x:Name="VerdictBorder" CornerRadius="6" Padding="10,6" Background="#F1F5F9" Margin="0,4,0,0">
               <TextBlock x:Name="VerdictText" TextWrapping="Wrap" FontSize="12" Text="Not tested." />

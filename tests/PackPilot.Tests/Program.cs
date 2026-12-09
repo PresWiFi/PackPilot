@@ -143,6 +143,7 @@ try
     await FakeGraphUploadTest(proj, Check);
     MacPkgTest(root, Check);
     await MacFlowTest(root, Check);
+    await MacScriptTest(root, Check);
 
     // 4. Validation
     var bad = new AppDefinition { SourcePath = setup, Name = "A", Version = "1", Detection = DetectionMethod.Registry, DisplayNamePattern = "*" };
@@ -460,4 +461,107 @@ static async Task MacFlowTest(string root, Action<bool, string> Check)
     proj.App.MacApps = [];
     Check(PackageBuilder.Validate(proj.App).Any(e => e.Contains("bundle ID")), "mac: building without a bundle ID is refused");
     proj.App.MacApps = app.Mac!.Apps.ToList();
+}
+
+
+// A macOS shell script: analysis, the cleaned-up copy, the Graph body, and create/update with assignments.
+static async Task MacScriptTest(string root, Action<bool, string> Check)
+{
+    var path = Path.Combine(root, "set-timezone.sh");
+    var bom = new byte[] { 0xEF, 0xBB, 0xBF };
+    File.WriteAllBytes(path, bom.Concat(System.Text.Encoding.UTF8.GetBytes(
+        "#!/bin/zsh\r\n# ------\r\n# Description: Sets the time zone\r\n# to Chicago.\r\n\r\nsudo systemsetup -settimezone America/Chicago\r\nexit 0")).ToArray());
+    var app = InstallerAnalyzer.Analyze(path);
+    Check(app.Kind == InstallerKind.MacScript && app.IsMacScript && app.ForMac && !app.IsMac && app.Name == "set-timezone"
+          && app.MacScriptInterpreter == "/bin/zsh" && app.Description == "Sets the time zone to Chicago.", $"script: analyzer ({app.Name}; {app.Description})");
+    var warnings = PackPilot.Core.Mac.MacScript.Warnings(File.ReadAllBytes(path));
+    Check(warnings.Any(w => w.Contains("CRLF")) && warnings.Any(w => w.Contains("byte order mark")) && warnings.Any(w => w.Contains("sudo")) && !warnings.Any(w => w.Contains("#!")),
+          $"script: warns about CRLF, BOM and sudo ({warnings.Count})");
+    Check(PackPilot.Core.Mac.MacScript.ShellName("/usr/bin/env bash") == "bash" && PackPilot.Core.Mac.MacScript.ShellName("/bin/sh -e") == "sh", "script: shell name from #!");
+
+    var proj = new Project { App = app, OutputRoot = Path.Combine(root, "scriptout") };
+    PackageBuilder.Build(proj);
+    var built = File.ReadAllBytes(proj.PackageFile);
+    Check(proj.PackageFile.EndsWith("set-timezone.sh") && built[0] == (byte)'#' && !built.Contains((byte)'\r') && built[^1] == (byte)'\n' && proj.Package!.Verified,
+          "script: build writes an LF copy without BOM");
+    if (!OperatingSystem.IsWindows()) Check(File.GetUnixFileMode(proj.PackageFile).HasFlag(UnixFileMode.UserExecute), "script: the copy is executable");
+    var body = IntuneUploader.BuildScriptBody(proj);
+    Check(body["@odata.type"]!.GetValue<string>() == "#microsoft.graph.deviceShellScript" && body["runAsAccount"]!.GetValue<string>() == "system"
+          && body["executionFrequency"]!.GetValue<string>() == "PT0S" && body["retryCount"]!.GetValue<int>() == 0 && body["fileName"]!.GetValue<string>() == "set-timezone.sh"
+          && Convert.FromBase64String(body["scriptContent"]!.GetValue<string>()).SequenceEqual(built), "script: deviceShellScript body (root, once, the built copy)");
+    proj.App.MacScriptRunAsUser = true; proj.App.MacScriptFrequency = "PT1H"; proj.App.MacScriptRetries = 2; proj.App.MacScriptHideNotifications = true;
+    body = IntuneUploader.BuildScriptBody(proj);
+    Check(body["runAsAccount"]!.GetValue<string>() == "user" && body["executionFrequency"]!.GetValue<string>() == "PT1H" && body["retryCount"]!.GetValue<int>() == 2
+          && body["blockExecutionNotifications"]!.GetValue<bool>(), "script: user, hourly, 2 retries, hidden notifications");
+    Check(proj.PackageStale, "script: changing a setting makes the build stale");
+    PackageBuilder.Build(proj);
+    var guide = File.ReadAllText(Path.Combine(proj.DeployDir, "DEPLOYMENT.md"));
+    Check(guide.Contains("Platform scripts") && guide.Contains("Every 1 hour") && guide.Contains("IntuneMDMAgent") && guide.Contains("sudo"), "script: deployment guide");
+    var html = File.ReadAllText(proj.ReportPath);
+    Check(html.Contains("macOS shell script") && html.Contains("Mac test") && !html.Contains("Detection rule"), "script: report");
+    Check(DeploymentKit.ScriptSettings(proj) != null && File.Exists(Path.Combine(proj.DeployDir, "intune-app.json")), "script: intune-app.json");
+
+    var noShebang = Path.Combine(root, "plain.sh");
+    File.WriteAllText(noShebang, "echo hi\n");
+    var plain = InstallerAnalyzer.Analyze(noShebang);
+    Check(PackageBuilder.Validate(plain).Any(e => e.Contains("#!")), "script: building without a #! line is refused");
+
+    // Fake Graph: create + assign, then update an existing script that already has group g1.
+    int port = Random.Shared.Next(40001, 60000);
+    var prefix = $"http://localhost:{port}/";
+    using var listener = new HttpListener();
+    listener.Prefixes.Add(prefix);
+    listener.Start();
+    var calls = new List<(string Call, JsonNode? Body)>();
+    var server = Task.Run(async () =>
+    {
+        while (listener.IsListening)
+        {
+            HttpListenerContext ctx;
+            try { ctx = await listener.GetContextAsync(); } catch { break; }
+            var req = ctx.Request; var pth = req.Url!.AbsolutePath;
+            var text = await new StreamReader(req.InputStream).ReadToEndAsync();
+            calls.Add(($"{req.HttpMethod} {pth}", text.Length > 0 ? JsonNode.Parse(text) : null));
+            string reply = "{}"; int code = 200;
+            if (req.HttpMethod == "GET" && pth.EndsWith("/deviceShellScripts"))
+                reply = req.Url.Query.Contains("skiptoken")
+                    ? """{"value":[{"id":"s2","displayName":"SET-TIMEZONE"}]}"""
+                    : $$"""{"value":[{"id":"s1","displayName":"set-timezone","lastModifiedDateTime":"2026-12-01T10:00:00Z"},{"id":"x","displayName":"other"}],"@odata.nextLink":"{{prefix}}beta/deviceManagement/deviceShellScripts?$skiptoken=2"}""";
+            else if (req.HttpMethod == "POST" && pth.EndsWith("/deviceShellScripts")) { reply = """{"id":"new1"}"""; code = 201; }
+            else if (req.HttpMethod == "GET" && pth.EndsWith("/s1/assignments"))
+                reply = """{"value":[{"id":"a1","target":{"@odata.type":"#microsoft.graph.groupAssignmentTarget","groupId":"g1"}}]}""";
+            else if (req.HttpMethod == "POST" && pth.EndsWith("/assign")) code = 204;
+            else if (req.HttpMethod == "PATCH") code = 204;
+            else { code = 404; reply = """{"error":{"message":"unexpected"}}"""; }
+            ctx.Response.StatusCode = code;
+            if (code != 204) await ctx.Response.OutputStream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(reply));
+            ctx.Response.Close();
+        }
+    });
+    var cloud = new Cloud("Test", "Test cloud", "http://login", prefix.TrimEnd('/'), "https://portal.test", "");
+    var up = new IntuneUploader(cloud, _ => Task.FromResult("token"));
+    var found = await up.FindScriptsAsync("set-timezone", CancellationToken.None);
+    Check(found.Select(f => f.Id).SequenceEqual(["s1", "s2"]), "script: existing-script lookup matches the name across pages");
+
+    calls.Clear();
+    var created = await up.UploadAsync(proj, new UploadOptions { Intent = AssignIntent.Required, Target = AssignTarget.Group,
+        Groups = [new GroupInfo("g1", "Pilot", null), new GroupInfo("g2", "IT", null)] }, _ => { }, _ => { }, CancellationToken.None);
+    var assign1 = calls.Single(c => c.Call.EndsWith("/new1/assign")).Body!["deviceManagementScriptAssignments"]!.AsArray();
+    Check(created.AppId == "new1" && created.Assignment == "assigned to groups Pilot, IT" && calls[0].Call.EndsWith("/deviceShellScripts")
+          && calls[0].Body!["roleScopeTagIds"] != null && assign1.Count == 2
+          && assign1.Select(x => x!["target"]!["groupId"]!.GetValue<string>()).SequenceEqual(["g1", "g2"])
+          && assign1.All(x => x!["@odata.type"]!.GetValue<string>() == "#microsoft.graph.deviceManagementScriptAssignment"),
+          $"script: create, then one assign call with both groups ({created.Assignment})");
+
+    calls.Clear();
+    var updated = await up.UploadAsync(proj, new UploadOptions { ExistingAppId = "s1", Intent = AssignIntent.Required, Target = AssignTarget.Group,
+        Groups = [new GroupInfo("g1", "Pilot", null), new GroupInfo("g3", "Ring 2", null)] }, _ => { }, _ => { }, CancellationToken.None);
+    var patch = calls.Single(c => c.Call.StartsWith("PATCH")).Body!;
+    var assign2 = calls.Single(c => c.Call.EndsWith("/s1/assign")).Body!["deviceManagementScriptAssignments"]!.AsArray();
+    Check(patch["roleScopeTagIds"] == null && patch["scriptContent"] != null, "script: update patches the script and keeps its scope tags");
+    Check(assign2.Select(x => x!["target"]!["groupId"]!.GetValue<string>()).SequenceEqual(["g1", "g3"])
+          && updated.Assignment == "assigned to group Ring 2; already assigned to group Pilot",
+          $"script: update keeps the existing assignment and adds the new group ({updated.Assignment})");
+    listener.Stop();
+    Check(Cloud.ById("Public").MacScopes.Last() == "https://graph.microsoft.com/DeviceManagementConfiguration.ReadWrite.All", "script: Mac sign-in asks for the configuration permission");
 }

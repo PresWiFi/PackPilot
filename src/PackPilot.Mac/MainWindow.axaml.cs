@@ -28,6 +28,10 @@ public partial class MainWindow : Window
         foreach (var tb in new[] { NameBox, VersionBox, PublisherBox, DescriptionBox, MinOsBox })
             tb.TextChanged += (_, _) => OnFormChanged();
         IgnoreVersionBox.IsCheckedChanged += (_, _) => OnFormChanged();
+        FrequencyBox.ItemsSource = MacScript.Frequencies.Select(f => f.Label).ToList();
+        FrequencyBox.SelectedIndex = 0;
+        foreach (var box in new[] { RunAsBox, RetriesBox, FrequencyBox }) box.SelectionChanged += (_, _) => OnFormChanged();
+        HideNotificationsBox.IsCheckedChanged += (_, _) => OnFormChanged();
         AddHandler(DragDrop.DragOverEvent, (_, e) => e.DragEffects = e.Data.Contains(DataFormats.Files) ? DragDropEffects.Copy : DragDropEffects.None);
         AddHandler(DragDrop.DropEvent, async (_, e) =>
         {
@@ -71,8 +75,11 @@ public partial class MainWindow : Window
     {
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "Choose a .pkg or .dmg",
-            FileTypeFilter = new[] { new FilePickerFileType("Mac installers") { Patterns = new[] { "*.pkg", "*.mpkg", "*.dmg" } } },
+            Title = "Choose a .pkg, .dmg or shell script",
+            FileTypeFilter = new[]
+            {
+                new FilePickerFileType("Installers and scripts") { Patterns = new[] { "*.pkg", "*.mpkg", "*.dmg" }.Concat(MacScript.Extensions.Select(e => "*" + e)).ToArray() },
+            },
         });
         if (files.FirstOrDefault()?.TryGetLocalPath() is { } path) await ImportAsync(path);
     }
@@ -83,9 +90,9 @@ public partial class MainWindow : Window
     {
         if (_busy) return;
         var ext = Path.GetExtension(path).ToLowerInvariant();
-        if (ext is not (".pkg" or ".mpkg" or ".dmg"))
+        if (ext is not (".pkg" or ".mpkg" or ".dmg") && !MacScript.IsScript(path))
         {
-            await Dialogs.Show(this, "PackPilot", "PackPilot for Mac takes .pkg and .dmg files. For .exe, .msi and .ps1 use PackPilot for Windows.");
+            await Dialogs.Show(this, "PackPilot", "PackPilot for Mac takes .pkg and .dmg files and shell scripts (.sh, .zsh, .bash, .command). For .exe, .msi and .ps1 use PackPilot for Windows.");
             return;
         }
         _cts = new CancellationTokenSource();
@@ -120,17 +127,18 @@ public partial class MainWindow : Window
                 catch { }
                 app.AnalyzerNotes = $"Converted from {Path.GetFileName(convertedFrom)} with Convert-DmgToIntunePkg.sh: an unsigned component package that installs the app to /Applications; the app keeps its own code signature. " + app.AnalyzerNotes;
             }
-            if (logo == null && app.MacApps.FirstOrDefault()?.Path is { } appPath && Directory.Exists(appPath)) logo = await MacIcon.FromAppAsync(appPath);
+            if (logo == null && !app.IsMacScript && app.MacApps.FirstOrDefault()?.Path is { } appPath && Directory.Exists(appPath)) logo = await MacIcon.FromAppAsync(appPath);
 
             _project = new Project { App = app, OutputRoot = OutputRoot, Logo = logo };
             _project.Logged = Log;
             _project.Note($"Imported {path} ({Util.FormatSize(app.SourceSize)}, SHA-256 {app.SourceSha256}).");
             if (convertedFrom != null) _project.Note($"Converted it to {source}.");
             _project.Note($"Identified it as {app.EngineLabel} (confidence {app.Confidence}).");
-            _project.Note($"Signature: {app.Signature}.");
+            if (!app.IsMacScript) _project.Note($"Signature: {app.Signature}.");
             if (app.MacApps.Count > 0) _project.Note("Bundles for detection: " + string.Join(", ", app.MacApps.Select(b => $"{b.Id} {b.Version}")) + ".");
             if (app.Mac != null) foreach (var w in app.Mac.Warnings) _project.Note("Check: " + w);
-            if (app.MacApps.Count == 0) Log("No app bundle found: enter the bundle ID and version under Detection before you build.");
+            if (app.IsMacScript) foreach (var w in MacScript.Warnings(File.ReadAllBytes(source))) _project.Note("Check: " + w);
+            else if (app.MacApps.Count == 0) Log("No app bundle found: enter the bundle ID and version under Detection before you build.");
             LoadForm();
         }
         catch (OperationCanceledException) { Log("Cancelled."); }
@@ -199,7 +207,7 @@ public partial class MainWindow : Window
         try
         {
             var p = Project.Load(path);
-            if (!p.App.IsMac) { await Dialogs.Show(this, "PackPilot", "That is a Windows app project. Open it in PackPilot for Windows."); return; }
+            if (!p.App.ForMac) { await Dialogs.Show(this, "PackPilot", "That is a Windows app project. Open it in PackPilot for Windows."); return; }
             p.Logged = Log;
             _project = p;
             LoadForm();
@@ -224,13 +232,31 @@ public partial class MainWindow : Window
             NameBox.Text = a.Name; VersionBox.Text = a.Version; PublisherBox.Text = a.Publisher; DescriptionBox.Text = a.Description;
             MinOsBox.Text = a.MacMinimumOs;
             IgnoreVersionBox.IsChecked = a.MacIgnoreVersion;
+            bool script = a.IsMacScript;
+            ScriptCard.IsVisible = script;
+            DetectionCard.IsVisible = PublisherPanel.IsVisible = LogoPanel.IsVisible = !script;
+            InfoHeading.Text = script ? "Script information" : "App information";
+            VersionLabel.Text = script ? "Version (for your records; Intune scripts have none)" : "Version";
+            RunAsBox.SelectedIndex = a.MacScriptRunAsUser ? 1 : 0;
+            RetriesBox.SelectedIndex = Math.Clamp(a.MacScriptRetries, 0, 3);
+            FrequencyBox.SelectedIndex = Math.Max(0, Array.FindIndex(MacScript.Frequencies, f => f.Iso == a.MacScriptFrequency));
+            HideNotificationsBox.IsChecked = a.MacScriptHideNotifications;
+            RemoveAfterBox.IsVisible = !script;
+            TestHint.Text = script
+                ? "Runs the script here as Intune would (as root asks for your password) and checks that it exits with 0. It makes its real changes to this Mac."
+                : "Installs it here as Intune would (asks for your password), then checks signature, Gatekeeper and detection.";
             AppRows.Children.Clear();
             foreach (var b in a.MacApps) AddRow(b.Id, b.Version, b.Path);
             if (a.MacApps.Count == 0) AddRow("", "", "");
             if (_project.FolderName != null) OutputBox.Text = _project.OutputRoot;
             OutputBox.IsEnabled = OutputButton.IsEnabled = _project.FolderName == null;
             var m = a.Mac;
-            FoundText.Text = string.Join("\n", new[]
+            FoundText.Text = script ? string.Join("\n", new[]
+            {
+                $"{a.EngineLabel} · {Util.FormatSize(a.SourceSize)}",
+                a.MacScriptInterpreter.Length > 0 ? $"Interpreter: #!{a.MacScriptInterpreter}" : null,
+                a.AnalyzerNotes.Length > 0 ? a.AnalyzerNotes : "Nothing to fix.",
+            }.Where(x => x != null)) : string.Join("\n", new[]
             {
                 $"{a.EngineLabel} · {Util.FormatSize(a.SourceSize)}",
                 $"Signature: {a.Signature}",
@@ -278,6 +304,13 @@ public partial class MainWindow : Window
         a.MacMinimumOs = MinOsBox.Text?.Trim() ?? "";
         a.MacIgnoreVersion = IgnoreVersionBox.IsChecked == true;
         a.MacApps = ReadRows();
+        if (a.IsMacScript)
+        {
+            a.MacScriptRunAsUser = RunAsBox.SelectedIndex == 1;
+            a.MacScriptRetries = Math.Max(0, RetriesBox.SelectedIndex);
+            a.MacScriptFrequency = MacScript.Frequencies[Math.Max(0, FrequencyBox.SelectedIndex)].Iso;
+            a.MacScriptHideNotifications = HideNotificationsBox.IsChecked == true;
+        }
         if (_project.FolderName == null) _project.OutputRoot = OutputRoot;
     }
 
@@ -292,7 +325,8 @@ public partial class MainWindow : Window
     {
         var p = _project;
         if (p == null) return;
-        BuildStatus.Text = p.Package == null ? "Encrypt and verify the package for Intune."
+        bool script = p.App.IsMacScript;
+        BuildStatus.Text = p.Package == null ? (script ? "Check the script and write the copy Intune gets (LF line endings)." : "Encrypt and verify the package for Intune.")
             : p.PackageStale ? "Settings changed since the last build: build again."
             : $"{Path.GetFileName(p.PackageFile)}, {Util.FormatSize(p.Package.PackageSize)}, verified {p.Package.BuiltAt:HH:mm}.";
         var t = p.LastTest;
@@ -304,7 +338,7 @@ public partial class MainWindow : Window
             VerdictBorder.Background = new SolidColorBrush(Color.Parse(t.Verdict == "PASS" ? "#DCFCE7" : t.Verdict.StartsWith("PASS") ? "#FEF3C7" : "#FEE2E2"));
         }
         var u = p.Uploads.LastOrDefault();
-        UploadStatus.Text = u == null ? "Creates or updates a macOS app in Intune and can assign it."
+        UploadStatus.Text = u == null ? $"Creates or updates a {(script ? "macOS shell script" : "macOS app")} in Intune and can assign it."
             : $"Uploaded {u.At:yyyy-MM-dd HH:mm} to {u.Cloud} ({u.Assignment}).";
     }
 
@@ -381,6 +415,7 @@ public partial class MainWindow : Window
         if (p == null) return;
         if (!Shell.IsMac) { await Dialogs.Show(this, "Test on this Mac", "The test only runs on macOS."); return; }
         ReadForm();
+        if (p.App.IsMacScript) { await TestScriptAsync(p); return; }
         bool remove = RemoveAfterBox.IsChecked == true;
         var what = p.App.Kind == InstallerKind.MacPkg ? $"runs installer -pkg on {p.App.SetupFileName} as root" : $"copies the apps in {p.App.SetupFileName} to /Applications";
         if (await Dialogs.Show(this, "Test on this Mac",
@@ -411,6 +446,38 @@ public partial class MainWindow : Window
                 await Dialogs.Show(this, $"Test {(result.Verdict.StartsWith("PASS") ? "passed with warnings" : "failed")}",
                     string.Join("\n\n", problems) + "\n\nDetails are in the report and in " + result.ResultsFolder);
             }
+        }
+        catch (OperationCanceledException) { Log("Test cancelled."); }
+        catch (Exception ex) { await Error("Test failed", ex); }
+        finally { _cts = null; SetBusy(false); RefreshStatus(); }
+    }
+
+    async Task TestScriptAsync(Project p)
+    {
+        var a = p.App;
+        var who = a.MacScriptRunAsUser ? $"as you ({Environment.UserName})" : "as root (macOS asks for your password)";
+        if (await Dialogs.Show(this, "Test on this Mac",
+                $"PackPilot runs {a.SetupFileName} on this Mac {who}, like Intune would, and checks that it exits with 0.\n\n" +
+                "The script makes its real changes to this Mac, and PackPilot can't undo them. Test on a Mac you can reset if you're not sure what it does.",
+                "Run the script", "Cancel") != "Run the script") return;
+        if (p.PackageStale)
+        {
+            Log("Settings changed since the last build (or no build yet): building first.");
+            if (!await BuildAsync()) return;
+        }
+        _cts = new CancellationTokenSource();
+        SetBusy(true, "Running the script...");
+        try
+        {
+            var result = await new ScriptTest(p, Log).RunAsync(_cts.Token);
+            p.Tests.Add(result);
+            p.Note($"Test {result.RunId} on {result.Where}: {result.Verdict}. " + string.Join("; ", result.Steps.Select(s => $"{s.Step} {(s.Ok ? "pass" : s.Warning ? "warning" : "FAIL")}")));
+            PackageBuilder.Finish(p);
+            if (result.Verdict == "PASS") Log("Test passed.");
+            else
+                await Dialogs.Show(this, "Test failed",
+                    string.Join("\n\n", result.Steps.Where(s => !s.Ok).Select(s => $"• {s.Step}: {s.Detail.Split('\n')[0]}")) +
+                    "\n\nThe script's output is in the report and in " + result.ResultsFolder);
         }
         catch (OperationCanceledException) { Log("Test cancelled."); }
         catch (Exception ex) { await Error("Test failed", ex); }
