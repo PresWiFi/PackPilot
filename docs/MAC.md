@@ -2,7 +2,7 @@
 
 Packages, tests and uploads Intune macOS apps on a Mac: `.pkg` and `.dmg`.
 
-> **Status:** in testing, not released yet. Use a test tenant or pilot group.
+> **Status:** in testing. Use a test tenant or pilot group, and [open an issue](https://github.com/PresWiFi/PackPilot/issues) if something goes wrong.
 
 ## What it does
 
@@ -14,16 +14,15 @@ Packages, tests and uploads Intune macOS apps on a Mac: `.pkg` and `.dmg`.
 
 ## Install
 
-Build it (below), then on the Mac:
+Download `PackPilot-mac-<version>-arm64.zip` (Apple Silicon) or `-x64.zip` (Intel) from the [latest release](https://github.com/PresWiFi/PackPilot/releases/latest), then:
 
 ```sh
-tar -xzf PackPilot-mac-0.1.0-arm64.tar.gz      # or unzip the .zip built on a Mac
-xattr -cr PackPilot.app
-codesign --force --deep --sign - PackPilot.app   # only for a build made on Linux or Windows
+unzip PackPilot-mac-*-arm64.zip
+xattr -cr PackPilot.app            # the app is not notarized, so remove the download quarantine
 mv PackPilot.app /Applications/
 ```
 
-Apple Silicon only runs signed code, so a build made off the Mac needs the ad-hoc `codesign` line once. macOS 12 or later.
+macOS 12 or later. A build made on Linux or Windows (`./build-mac.sh` writes a `.tar.gz` there) also needs `codesign --force --deep --sign - PackPilot.app` once, because Apple Silicon only runs signed code.
 
 ## How to use
 
