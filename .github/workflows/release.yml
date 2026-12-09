@@ -1,5 +1,5 @@
-# Builds PackPilot.exe on Windows, runs the self-checks, signs it through SignPath (once configured)
-# and publishes it to a GitHub release.
+# Builds PackPilot.exe on Windows and PackPilot for Mac (arm64 + x64 zips, ad-hoc signed) on macOS, runs the
+# self-checks, signs the exe through SignPath (once configured) and publishes both to a GitHub release.
 #
 #   Push a tag:         git tag v0.2.0 && git push origin v0.2.0
 #   Or run it by hand:  Actions > Release > Run workflow (tag, and whether to publish)
@@ -25,11 +25,40 @@ on:
         default: false
 
 permissions:
-  contents: write   # create the release and upload the exe
+  contents: write   # create the release and upload the exe and Mac zips
   actions: read     # SignPath reads the build artifact and job details
 
 jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build PackPilot.app
+        run: |
+          v="${TAG#v}"
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Tag '$TAG' is not vX.Y.Z"; exit 1; }
+          VERSION="$v" ./build-mac.sh osx-arm64
+          VERSION="$v" SKIP_TESTS=1 ./build-mac.sh osx-x64
+          codesign --verify --deep --strict dist/PackPilot.app
+          ls -l dist/*.zip
+
+      - name: Upload Mac build
+        uses: actions/upload-artifact@v7
+        with:
+          name: PackPilot-mac
+          path: dist/*.zip
+          if-no-files-found: error
+
   release:
+    needs: mac
     runs-on: windows-latest
     timeout-minutes: 360   # signing waits for a manual approval in SignPath
     env:
@@ -100,6 +129,12 @@ jobs:
           name: PackPilot-${{ env.VERSION }}${{ env.SIGN == 'true' && '-signed' || '-unsigned' }}-final
           path: dist/PackPilot.exe
 
+      - name: Download Mac build
+        uses: actions/download-artifact@v7
+        with:
+          name: PackPilot-mac
+          path: mac
+
       - name: Publish release
         if: env.PUBLISH == 'true'
         shell: pwsh
@@ -116,12 +151,14 @@ jobs:
           } else {
             'This build is not code-signed yet, so SmartScreen may warn on first run: **More info** > **Run anyway**. See the [code signing policy](https://github.com/PresWiFi/PackPilot#code-signing-policy).'
           }
-          $notes = $notes.TrimEnd() + "`n`n## Download`n``PackPilot.exe``: one self-contained file for Windows 10/11 x64 ($size MB). No install, no admin rights, no .NET needed.`n`nSHA-256: ``$sha```n`n$signed`n"
+          $mac = Get-ChildItem mac/*.zip | Sort-Object Name
+          $macLines = ($mac | ForEach-Object { "- ``$($_.Name)``: SHA-256 ``$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)``" }) -join "`n"
+          $notes = $notes.TrimEnd() + "`n`n## Download`n``PackPilot.exe``: one self-contained file for Windows 10/11 x64 ($size MB). No install, no admin rights, no .NET needed.`n`nSHA-256: ``$sha```n`n$signed`n`n**PackPilot for Mac (in testing)**: ``arm64`` for Apple Silicon, ``x64`` for Intel. macOS 12 or later. Not notarized: after unzipping, run ``xattr -cr PackPilot.app``. See [docs/MAC.md](https://github.com/PresWiFi/PackPilot/blob/main/docs/MAC.md).`n`n$macLines`n"
           Set-Content release-notes.md $notes -Encoding utf8
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $env:TAG dist/PackPilot.exe --clobber
+            gh release upload $env:TAG dist/PackPilot.exe $mac.FullName --clobber
             gh release edit $env:TAG --notes-file release-notes.md
           } else {
-            gh release create $env:TAG dist/PackPilot.exe --title "PackPilot $env:VERSION" --notes-file release-notes.md
+            gh release create $env:TAG dist/PackPilot.exe $mac.FullName --title "PackPilot $env:VERSION" --notes-file release-notes.md
           }

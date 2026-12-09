@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Builds PackPilot for Mac: dist/PackPilot.app (Apple Silicon by default), zipped on macOS, tar.gz elsewhere.
 # Runs on macOS or Linux. Usage: ./build-mac.sh [osx-arm64|osx-x64]
+# VERSION=x.y.z overrides the csproj version; SKIP_TESTS=1 skips the self-checks.
 # On macOS the app is ad-hoc signed here. From Linux it is not, and Apple Silicon refuses unsigned code:
 # on the Mac, run   codesign --force --deep --sign - PackPilot.app   once after unzipping.
 set -euo pipefail
 cd "$(dirname "$0")"
 rid="${1:-osx-arm64}"
-version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/PackPilot.Mac/PackPilot.Mac.csproj)"
+version="${VERSION:-$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/PackPilot.Mac/PackPilot.Mac.csproj)}"
 app="dist/PackPilot.app"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 
-dotnet run --project tests/PackPilot.Tests
-dotnet publish src/PackPilot.Mac -c Release -r "$rid" --self-contained true -p:DebugType=none -o "$out"
+[[ "${SKIP_TESTS:-}" == 1 ]] || dotnet run --project tests/PackPilot.Tests
+dotnet publish src/PackPilot.Mac -c Release -r "$rid" --self-contained true -p:DebugType=none -p:Version="$version" -o "$out"
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
