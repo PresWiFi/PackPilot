@@ -84,7 +84,21 @@ public class AppDefinition
     /// <summary>Retries if the script fails, 0 to 3.</summary>
     public int MacScriptRetries { get; set; }
 
+    /// <summary>
+    /// Deliver the script as a macOS app (PKG) instead: a package that runs the script as its postinstall step and leaves
+    /// a receipt Intune detects. Unlike a shell script, it can be Available in Company Portal.
+    /// </summary>
+    public bool MacScriptAsApp { get; set; }
+    /// <summary>The package identifier, which is also the receipt and the bundle ID Intune checks, e.g. com.packpilot.script.set-timezone.</summary>
+    public string MacScriptPackageId { get; set; } = "";
+
     [JsonIgnore] public bool IsMacScript => Kind == InstallerKind.MacScript;
+    /// <summary>A script uploaded as an Intune macOS shell script.</summary>
+    [JsonIgnore] public bool IsShellScriptUpload => IsMacScript && !MacScriptAsApp;
+    /// <summary>A script wrapped in a .pkg and uploaded as a macOS app (PKG), for Company Portal.</summary>
+    [JsonIgnore] public bool IsScriptApp => IsMacScript && MacScriptAsApp;
+    /// <summary>Uploaded as macOSPkgApp / macOSDmgApp.</summary>
+    [JsonIgnore] public bool UploadsAsMacApp => IsMac || IsScriptApp;
     /// <summary>Anything PackPilot for Mac handles: a .pkg, .dmg or shell script.</summary>
     [JsonIgnore] public bool ForMac => IsMac || IsMacScript;
 
@@ -117,6 +131,7 @@ public class AppDefinition
         InstallerKind.Exe => $"\"{SetupInPackage}\" {InstallArgs}".Trim(),
         InstallerKind.MacPkg => $"installer -pkg \"{SetupFileName}\" -target /",
         InstallerKind.MacDmg => "Intune copies the .app bundles in the disk image to /Applications",
+        InstallerKind.MacScript when MacScriptAsApp => $"installer -pkg {AppId}.pkg -target / (runs {SetupFileName} as root in postinstall)",
         InstallerKind.MacScript => $"Intune runs {SetupFileName} as {(MacScriptRunAsUser ? "the signed-in user" : "root")}",
         _ => $"powershell.exe -ExecutionPolicy Bypass -NoProfile -File \".\\{SetupInPackage}\" {InstallArgs}".Trim(),
     };
@@ -133,7 +148,8 @@ public class AppDefinition
         }
     }
 
-    public string DetectionSummary => IsMacScript ? "none: Intune reports the script's exit code"
+    public string DetectionSummary => IsScriptApp ? $"package receipt {MacScriptPackageId}" + (MacIgnoreVersion ? "" : $" {Version}")
+        : IsMacScript ? "none: Intune reports the script's exit code"
         : IsMac
         ? "bundle " + string.Join(", ", MacApps.Select(b => MacIgnoreVersion || b.Version.Length == 0 ? b.Id : $"{b.Id} {b.Version}"))
         : Detection switch

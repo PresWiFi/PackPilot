@@ -99,6 +99,19 @@ public static class Report
         void ScriptSettings()
         {
             A("<section><h2>Intune settings</h2><table>");
+            if (a.IsScriptApp)
+            {
+                Row("App type", "macOS app (PKG): a package that runs the script as root");
+                Row("Name", a.Name); Row("Description", a.Description); Row("Publisher", a.Publisher); Row("App version", a.Version);
+                Row("Package file", Path.Combine("Package", Path.GetFileName(p.ScriptPkgFile)));
+                Row("Script", $"{a.SetupFileName} (#!{a.MacScriptInterpreter})");
+                Row("Minimum macOS", a.MacMinimumOs);
+                Row("Detection", a.DetectionSummary);
+                A("</table>");
+                A("<p class=\"muted\">Assign it as Available to put it in Company Portal. Admin center steps: <code>Deploy/DEPLOYMENT.md</code>.</p>");
+                A("</section>");
+                return;
+            }
             Row("Type", "macOS shell script");
             Row("Name", a.Name); Row("Description", a.Description);
             Row("Script file", Path.Combine("Package", a.SetupFileName));

@@ -32,6 +32,9 @@ public partial class MainWindow : Window
         FrequencyBox.SelectedIndex = 0;
         foreach (var box in new[] { RunAsBox, RetriesBox, FrequencyBox }) box.SelectionChanged += (_, _) => OnFormChanged();
         HideNotificationsBox.IsCheckedChanged += (_, _) => OnFormChanged();
+        DeliverBox.SelectionChanged += (_, _) => { OnFormChanged(); if (!_loading && _project != null) LoadForm(); };
+        PackageIdBox.TextChanged += (_, _) => OnFormChanged();
+        ScriptMinOsBox.TextChanged += (_, _) => OnFormChanged();
         AddHandler(DragDrop.DragOverEvent, (_, e) => e.DragEffects = e.Data.Contains(DataFormats.Files) ? DragDropEffects.Copy : DragDropEffects.None);
         AddHandler(DragDrop.DropEvent, async (_, e) =>
         {
@@ -232,17 +235,28 @@ public partial class MainWindow : Window
             NameBox.Text = a.Name; VersionBox.Text = a.Version; PublisherBox.Text = a.Publisher; DescriptionBox.Text = a.Description;
             MinOsBox.Text = a.MacMinimumOs;
             IgnoreVersionBox.IsChecked = a.MacIgnoreVersion;
-            bool script = a.IsMacScript;
+            bool script = a.IsMacScript, shellScript = a.IsShellScriptUpload;
             ScriptCard.IsVisible = script;
-            DetectionCard.IsVisible = PublisherPanel.IsVisible = LogoPanel.IsVisible = !script;
-            InfoHeading.Text = script ? "Script information" : "App information";
-            VersionLabel.Text = script ? "Version (for your records; Intune scripts have none)" : "Version";
+            DetectionCard.IsVisible = !script;
+            PublisherPanel.IsVisible = LogoPanel.IsVisible = !shellScript;
+            DeliverBox.SelectedIndex = a.MacScriptAsApp ? 1 : 0;
+            ScriptAppPanel.IsVisible = a.IsScriptApp;
+            ShellScriptPanel.IsVisible = shellScript;
+            if (script && a.MacScriptPackageId.Length == 0) a.MacScriptPackageId = MacScript.DefaultPackageId(a.Name);
+            if (script && a.MacMinimumOs.Length == 0) a.MacMinimumOs = "12.0";
+            PackageIdBox.Text = a.MacScriptPackageId;
+            ScriptMinOsBox.Text = a.MacMinimumOs;
+            InfoHeading.Text = shellScript ? "Script information" : "App information";
+            VersionLabel.Text = shellScript ? "Version (for your records; Intune scripts have none)" : "Version";
             RunAsBox.SelectedIndex = a.MacScriptRunAsUser ? 1 : 0;
             RetriesBox.SelectedIndex = Math.Clamp(a.MacScriptRetries, 0, 3);
             FrequencyBox.SelectedIndex = Math.Max(0, Array.FindIndex(MacScript.Frequencies, f => f.Iso == a.MacScriptFrequency));
             HideNotificationsBox.IsChecked = a.MacScriptHideNotifications;
-            RemoveAfterBox.IsVisible = !script;
-            TestHint.Text = script
+            RemoveAfterBox.IsVisible = !shellScript;
+            RemoveAfterBox.Content = a.IsScriptApp ? "Forget the receipt after the test" : "Remove the app after the test";
+            TestHint.Text = a.IsScriptApp
+                ? "Installs the .pkg here as Intune would (asks for your password), which runs the script, then checks the receipt Intune detects. The script's changes stay."
+                : script
                 ? "Runs the script here as Intune would (as root asks for your password) and checks that it exits with 0. It makes its real changes to this Mac."
                 : "Installs it here as Intune would (asks for your password), then checks signature, Gatekeeper and detection.";
             AppRows.Children.Clear();
@@ -306,6 +320,9 @@ public partial class MainWindow : Window
         a.MacApps = ReadRows();
         if (a.IsMacScript)
         {
+            a.MacScriptAsApp = DeliverBox.SelectedIndex == 1;
+            a.MacScriptPackageId = PackageIdBox.Text?.Trim() ?? "";
+            if (a.MacScriptAsApp) a.MacMinimumOs = ScriptMinOsBox.Text?.Trim() ?? "";
             a.MacScriptRunAsUser = RunAsBox.SelectedIndex == 1;
             a.MacScriptRetries = Math.Max(0, RetriesBox.SelectedIndex);
             a.MacScriptFrequency = MacScript.Frequencies[Math.Max(0, FrequencyBox.SelectedIndex)].Iso;
@@ -326,7 +343,7 @@ public partial class MainWindow : Window
         var p = _project;
         if (p == null) return;
         bool script = p.App.IsMacScript;
-        BuildStatus.Text = p.Package == null ? (script ? "Check the script and write the copy Intune gets (LF line endings)." : "Encrypt and verify the package for Intune.")
+        BuildStatus.Text = p.Package == null ? (p.App.IsScriptApp ? "Build a .pkg that runs the script, then encrypt it for Intune." : script ? "Check the script and write the copy Intune gets (LF line endings)." : "Encrypt and verify the package for Intune.")
             : p.PackageStale ? "Settings changed since the last build: build again."
             : $"{Path.GetFileName(p.PackageFile)}, {Util.FormatSize(p.Package.PackageSize)}, verified {p.Package.BuiltAt:HH:mm}.";
         var t = p.LastTest;
@@ -338,7 +355,7 @@ public partial class MainWindow : Window
             VerdictBorder.Background = new SolidColorBrush(Color.Parse(t.Verdict == "PASS" ? "#DCFCE7" : t.Verdict.StartsWith("PASS") ? "#FEF3C7" : "#FEE2E2"));
         }
         var u = p.Uploads.LastOrDefault();
-        UploadStatus.Text = u == null ? $"Creates or updates a {(script ? "macOS shell script" : "macOS app")} in Intune and can assign it."
+        UploadStatus.Text = u == null ? $"Creates or updates a {(p.App.IsShellScriptUpload ? "macOS shell script" : "macOS app")} in Intune and can assign it."
             : $"Uploaded {u.At:yyyy-MM-dd HH:mm} to {u.Cloud} ({u.Assignment}).";
     }
 
@@ -396,12 +413,34 @@ public partial class MainWindow : Window
         SetBusy(true, "Building...");
         try
         {
+            if (p.App.IsScriptApp && !await BuildScriptPkgAsync(p)) return false;
             await Task.Run(() => PackageBuilder.Build(p));
             Log($"Built {p.PackageFile}.");
             return true;
         }
         catch (Exception ex) { await Error("Build failed", ex); return false; }
         finally { SetBusy(false); LoadForm(); }
+    }
+
+    /// <summary>Builds the .pkg that runs the script, with Apple's pkgbuild.</summary>
+    async Task<bool> BuildScriptPkgAsync(Project p)
+    {
+        if (!Shell.IsMac) { await Dialogs.Show(this, "Build", "Building the .pkg needs pkgbuild, which only runs on macOS."); return false; }
+        p.FolderName ??= $"{p.App.AppId}_{Util.SafeId(p.App.Version)}";
+        Directory.CreateDirectory(p.PackageDir);
+        if (File.Exists(p.ScriptPkgFile)) File.Delete(p.ScriptPkgFile);
+        var staging = Directory.CreateTempSubdirectory("packpilot-pkg-").FullName;
+        try
+        {
+            var args = MacScript.StagePackage(p, staging, p.ScriptPkgFile);
+            Log($"Building {Path.GetFileName(p.ScriptPkgFile)} with pkgbuild ({p.App.MacScriptPackageId} {p.App.Version})...");
+            var r = await Shell.RunAsync("/usr/bin/pkgbuild", args, l => Log("  " + l));
+            if (r.Code != 0 || !File.Exists(p.ScriptPkgFile)) { await Dialogs.Show(this, "pkgbuild failed", r.Output); return false; }
+            p.Note($"Built {Path.GetFileName(p.ScriptPkgFile)} with pkgbuild: identifier {p.App.MacScriptPackageId}, version {p.App.Version}, " +
+                   $"postinstall = {p.App.SetupFileName} (LF line endings), marker file in {MacScript.MarkerFolder}.");
+            return true;
+        }
+        finally { try { Directory.Delete(staging, true); } catch { } }
     }
 
     async void OnBuild(object? sender, RoutedEventArgs e)
@@ -455,9 +494,14 @@ public partial class MainWindow : Window
     async Task TestScriptAsync(Project p)
     {
         var a = p.App;
-        var who = a.MacScriptRunAsUser ? $"as you ({Environment.UserName})" : "as root (macOS asks for your password)";
+        var who = a.MacScriptRunAsUser && !a.IsScriptApp ? $"as you ({Environment.UserName})" : "as root (macOS asks for your password)";
+        bool forget = a.IsScriptApp && RemoveAfterBox.IsChecked == true;
         if (await Dialogs.Show(this, "Test on this Mac",
-                $"PackPilot runs {a.SetupFileName} on this Mac {who}, like Intune would, and checks that it exits with 0.\n\n" +
+                (a.IsScriptApp
+                    ? $"PackPilot installs {Path.GetFileName(p.ScriptPkgFile)} with installer -pkg, which runs {a.SetupFileName} as root (macOS asks for your password), " +
+                      $"then checks the receipt {a.MacScriptPackageId} that Intune detects." +
+                      (forget ? " Afterwards it forgets the receipt and removes the marker file (another password prompt), so you can test again." : "") + "\n\n"
+                    : $"PackPilot runs {a.SetupFileName} on this Mac {who}, like Intune would, and checks that it exits with 0.\n\n") +
                 "The script makes its real changes to this Mac, and PackPilot can't undo them. Test on a Mac you can reset if you're not sure what it does.",
                 "Run the script", "Cancel") != "Run the script") return;
         if (p.PackageStale)
@@ -469,7 +513,7 @@ public partial class MainWindow : Window
         SetBusy(true, "Running the script...");
         try
         {
-            var result = await new ScriptTest(p, Log).RunAsync(_cts.Token);
+            var result = await new ScriptTest(p, Log).RunAsync(forget, _cts.Token);
             p.Tests.Add(result);
             p.Note($"Test {result.RunId} on {result.Where}: {result.Verdict}. " + string.Join("; ", result.Steps.Select(s => $"{s.Step} {(s.Ok ? "pass" : s.Warning ? "warning" : "FAIL")}")));
             PackageBuilder.Finish(p);

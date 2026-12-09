@@ -14,6 +14,14 @@ public static class PackageBuilder
         {
             if (File.Exists(a.SourcePath) && Mac.MacScript.Shebang(File.ReadAllText(a.SourcePath)) == null)
                 errors.Add("The script has no #! line (e.g. #!/bin/zsh). Intune needs it to know which shell runs the script.");
+            if (a.MacScriptAsApp)
+            {
+                if (string.IsNullOrWhiteSpace(a.Version)) errors.Add("Enter a version. Raise it when the script changes, so Intune runs the new one.");
+                if (!Mac.MacScript.ValidPackageId(a.MacScriptPackageId)) errors.Add("Enter a package ID like com.contoso.script.name (letters, digits, dashes and dots).");
+                if (!System.Version.TryParse(a.MacMinimumOs.Contains('.') ? a.MacMinimumOs : a.MacMinimumOs + ".0", out _))
+                    errors.Add("Enter the minimum macOS version, e.g. 12.0.");
+                return errors;
+            }
             if (a.MacScriptRetries is < 0 or > 3) errors.Add("Retries can be 0 to 3.");
             if (!Mac.MacScript.Frequencies.Any(f => f.Iso == a.MacScriptFrequency)) errors.Add("Pick a script frequency from the list.");
             return errors;
@@ -57,6 +65,7 @@ public static class PackageBuilder
         p.Note($"Building {a.Name} {a.Version} in {p.Folder}");
         Directory.CreateDirectory(p.Folder);
         if (a.IsMac) { BuildMac(p, ct); return; }
+        if (a.IsScriptApp) { BuildScriptApp(p, ct); return; }
         if (a.IsMacScript) { BuildMacScript(p); return; }
 
         // 1. Stage the source folder.
@@ -158,6 +167,26 @@ public static class PackageBuilder
         p.Note(original.Length == size && System.Text.Encoding.UTF8.GetString(original) == text
             ? $"Copied {a.SetupFileName} for upload ({Util.FormatSize(size)}); it needed no changes."
             : $"Wrote {a.SetupFileName} for upload with LF line endings and no byte order mark ({Util.FormatSize(size)}).");
+        DeploymentKit.Write(p);
+        p.Note("Wrote the deployment kit (DEPLOYMENT.md, intune-app.json).");
+        p.BuiltFingerprint = p.Fingerprint();
+        Finish(p);
+    }
+
+    /// <summary>
+    /// A script delivered as an app: the .pkg that runs it (built on the Mac with pkgbuild, see MacScript.StagePackage)
+    /// is encrypted like any macOS PKG app.
+    /// </summary>
+    static void BuildScriptApp(Project p, CancellationToken ct)
+    {
+        var a = p.App;
+        if (!File.Exists(p.ScriptPkgFile))
+            throw new InvalidOperationException($"{Path.GetFileName(p.ScriptPkgFile)} has not been built. It needs pkgbuild, so build on a Mac.");
+        if (Directory.Exists(p.SourceDir)) Directory.Delete(p.SourceDir, true);
+        foreach (var old in Directory.GetFiles(p.PackageDir).Where(f => f != p.ScriptPkgFile)) File.Delete(old);
+        p.Package = IntuneWin.BuildRaw(p.ScriptPkgFile, p.PackageFile, a.Name, p.Note, ct);
+        p.Note($"Encrypted {Path.GetFileName(p.ScriptPkgFile)} for Intune ({Util.FormatSize(p.Package.UnencryptedContentSize)}).");
+        p.Note("Verified the package: " + string.Join("; ", p.Package.VerifyChecks) + ".");
         DeploymentKit.Write(p);
         p.Note("Wrote the deployment kit (DEPLOYMENT.md, intune-app.json).");
         p.BuiltFingerprint = p.Fingerprint();

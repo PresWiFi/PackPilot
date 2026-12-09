@@ -42,7 +42,9 @@ public class Project
     [JsonIgnore] public string SandboxDir => Path.Combine(Folder, "SandboxTest");
     [JsonIgnore] public string ReportPath => Path.Combine(Folder, "Report.html");
     /// <summary>The .intunewin, or for a macOS shell script the cleaned-up copy of the script that gets uploaded.</summary>
-    [JsonIgnore] public string PackageFile => App.IsMacScript ? Path.Combine(PackageDir, App.SetupFileName) : Path.Combine(PackageDir, $"{App.AppId}.intunewin");
+    [JsonIgnore] public string PackageFile => App.IsShellScriptUpload ? Path.Combine(PackageDir, App.SetupFileName) : Path.Combine(PackageDir, $"{App.AppId}.intunewin");
+    /// <summary>For a script delivered as an app: the .pkg that runs it, built with pkgbuild on the Mac.</summary>
+    [JsonIgnore] public string ScriptPkgFile => Path.Combine(PackageDir, $"{App.AppId}.pkg");
     [JsonIgnore] public SandboxResult? LastTest => Tests.LastOrDefault();
 
     /// <summary>True when settings changed since the package was built, so the package is out of date.</summary>

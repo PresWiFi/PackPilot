@@ -36,11 +36,11 @@ public partial class UploadWindow : Window
         ClientIdBox.Text = Settings.Get("IntuneClientId") is { Length: > 0 } c ? c : Cloud.DefaultClientId;
 
         var a = p.App;
-        Heading.Text = a.IsMacScript ? $"Upload {a.Name} to Intune" : $"Upload {a.Name} {a.Version} to Intune";
-        AppSummary.Text = a.IsMacScript
+        Heading.Text = a.IsShellScriptUpload ? $"Upload {a.Name} to Intune" : $"Upload {a.Name} {a.Version} to Intune";
+        AppSummary.Text = a.IsShellScriptUpload
             ? $"macOS shell script · {a.SetupFileName} ({Util.FormatSize(a.SourceSize)}) · runs as {(a.MacScriptRunAsUser ? "signed-in user" : "root")} · {MacScript.FrequencyLabel(a.MacScriptFrequency).ToLowerInvariant()}"
             : $"{IntuneUploader.AppTypeLabel(a)} · {a.SetupFileName} ({Util.FormatSize(a.SourceSize)}) · detection: {a.DetectionSummary} · logo: {(p.Logo != null ? "yes" : "none")}";
-        if (a.IsMacScript)
+        if (a.IsShellScriptUpload)
         {
             AppHeading.Text = "2  Script";
             CreateNewRadio.Content = "Create a new script";
@@ -53,7 +53,7 @@ public partial class UploadWindow : Window
             IntentBox.SelectedIndex = 0;
         }
         var t = p.LastTest;
-        string? warn = t == null || t.PackageSha256 != p.Package?.PackageSha256 ? $"This {(a.IsMacScript ? "script" : "build")} has not been tested on a Mac."
+        string? warn = t == null || t.PackageSha256 != p.Package?.PackageSha256 ? $"This {(a.IsShellScriptUpload ? "script" : "build")} has not been tested on a Mac."
             : t.Verdict != "PASS" ? $"The last test of this build was {t.Verdict}." : null;
         if (warn != null) { Warning.Text = warn + " You can still upload it; assign it to a pilot group first."; Warning.IsVisible = true; }
         Closing += OnClosing;
@@ -135,7 +135,7 @@ public partial class UploadWindow : Window
         UpdateRadio.IsEnabled = false;
         CreateNewRadio.IsChecked = true;
         var label = IntuneUploader.AppTypeLabel(_p.App);
-        bool script = _p.App.IsMacScript;
+        bool script = _p.App.IsShellScriptUpload;
         try
         {
             var apps = script
@@ -226,7 +226,7 @@ public partial class UploadWindow : Window
             return;
         }
         var everyone = o.Target == AssignTarget.AllDevices ? "ALL devices" : "ALL users";
-        if (o.Intent == AssignIntent.Required && o.Target != AssignTarget.Group && (_p.App.IsMacScript
+        if (o.Intent == AssignIntent.Required && o.Target != AssignTarget.Group && (_p.App.IsShellScriptUpload
                 ? await Dialogs.Show(this, "Broad assignment", $"Run this script on the Macs of {everyone}?", "Assign it", "Cancel") != "Assign it"
                 : await Dialogs.Show(this, "Broad assignment",
                     $"Make this app required for {everyone}? It installs everywhere without asking.",
@@ -244,7 +244,7 @@ public partial class UploadWindow : Window
                 _cts.Token);
             var appId = result.AppId;
             Progress.Value = 1;
-            _portalUrl = _p.App.IsMacScript ? _session.Cloud.ScriptPortalUrl() : _session.Cloud.AppPortalUrl(appId);
+            _portalUrl = _p.App.IsShellScriptUpload ? _session.Cloud.ScriptPortalUrl() : _session.Cloud.AppPortalUrl(appId);
             _p.Uploads.Add(new UploadRecord
             {
                 At = DateTime.Now, Cloud = _session.Cloud.Name, Tenant = _session.TenantId ?? _session.Tenant, User = _session.UserName ?? "",
@@ -252,9 +252,9 @@ public partial class UploadWindow : Window
                 PortalUrl = _portalUrl, PackageSha256 = _p.Package?.PackageSha256 ?? "",
             });
             _p.Note($"Uploaded to Intune ({_session.Cloud.Name}, tenant {_session.TenantId}, as {_session.UserName}): " +
-                    $"{(o.ExistingAppId != null ? "updated" : "created")} {(_p.App.IsMacScript ? "script" : "app")} {appId}; {result.Assignment}.");
+                    $"{(o.ExistingAppId != null ? "updated" : "created")} {(_p.App.IsShellScriptUpload ? "script" : "app")} {appId}; {result.Assignment}.");
             PackageBuilder.Finish(_p);
-            Log(_p.App.IsMacScript ? "Done. Macs pick up the script at their next Intune check-in." : "Done. Intune can take a few minutes to show the new content as available.");
+            Log(_p.App.IsShellScriptUpload ? "Done. Macs pick up the script at their next Intune check-in." : "Done. Intune can take a few minutes to show the new content as available.");
             if (_portalUrl != null) OpenPortalButton.IsVisible = true;
             UploadButton.Content = "Upload again";
             await LoadExistingAsync();
