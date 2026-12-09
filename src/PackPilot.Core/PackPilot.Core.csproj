@@ -7,11 +7,7 @@
     <RootNamespace>PackPilot.Core</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <!-- Workflow and test script PackPilot puts in the GitHub repo used for Mac tests. -->
-    <EmbeddedResource Include="Mac\Runner\*" />
-  </ItemGroup>
-  <ItemGroup>
-    <!-- Microsoft sign-in (MSAL) for the Intune upload. -->
+    <!-- Microsoft sign-in (MSAL) for the Intune upload; SharpCompress for bzip2/LZMA DMG chunks. -->
     <PackageReference Include="Microsoft.Identity.Client" Version="4.61.3" />
     <PackageReference Include="SharpCompress" Version="0.50.12" />
   </ItemGroup>

@@ -146,6 +146,8 @@ public class SandboxStep
     public string Step { get; set; } = "";
     public bool Ok { get; set; }
     public string Detail { get; set; } = "";
+    /// <summary>A failed check that doesn't fail the test (shown as a warning).</summary>
+    public bool Warning { get; set; }
 }
 
 public class LearnedValues
@@ -165,7 +167,7 @@ public class LearnedValues
 public class SandboxResult
 {
     public string RunId { get; set; } = "";
-    /// <summary>Where the test ran: "" = Windows Sandbox, otherwise e.g. "GitHub macOS runner (macos-15, arm64)".</summary>
+    /// <summary>Where the test ran: "" = Windows Sandbox, otherwise e.g. "This Mac (macOS 15.5, arm64)".</summary>
     public string Where { get; set; } = "";
     public string App { get; set; } = "";
     public string RunAt { get; set; } = "";
