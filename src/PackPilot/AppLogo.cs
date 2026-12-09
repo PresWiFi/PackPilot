@@ -18,15 +18,8 @@ static class AppLogo
     {
         InstallerKind.Exe => FromIconFile(a.SourcePath),
         InstallerKind.Msi => InstallerAnalyzer.ReadMsiIcon(a.SourcePath) is { } bytes ? FromIconBytes(bytes) : null,
-        InstallerKind.MacDmg => PackPilot.Core.Mac.MacPackage.ReadDmgIcon(a.SourcePath) is { } png ? FromImageBytes(png) : null,
         _ => null,
     };
-
-    static byte[] FromImageBytes(byte[] data)
-    {
-        using var ms = new MemoryStream(data);
-        return Encode(BitmapDecoder.Create(ms, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames[0]);
-    }
 
     /// <summary>A logo from a file the user picked: PNG, JPG, BMP, ICO, or an EXE/MSI to take its icon.</summary>
     public static byte[]? FromFile(string path)
@@ -35,8 +28,6 @@ static class AppLogo
         {
             case ".exe" or ".dll" or ".ico": return FromIconFile(path);
             case ".msi": return InstallerAnalyzer.ReadMsiIcon(path) is { } bytes ? FromIconBytes(bytes) : null;
-            case ".icns": return PackPilot.Core.Mac.MacPackage.LargestPng(File.ReadAllBytes(path)) is { } png ? FromImageBytes(png) : null;
-            case ".dmg": return PackPilot.Core.Mac.MacPackage.ReadDmgIcon(path) is { } dpng ? FromImageBytes(dpng) : null;
             default:
                 using (var fs = File.OpenRead(path))
                 {

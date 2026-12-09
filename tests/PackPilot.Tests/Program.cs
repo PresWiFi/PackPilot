@@ -143,9 +143,6 @@ try
     await FakeGraphUploadTest(proj, Check);
     MacPkgTest(root, Check);
     await MacFlowTest(root, Check);
-    if (Environment.GetEnvironmentVariable("PACKPILOT_MAC_RUNNER_REPO") is { Length: > 0 } runnerRepo)
-        foreach (var f in new[] { "PACKPILOT_MAC_PKG", "PACKPILOT_MAC_DMG" }.Select(Environment.GetEnvironmentVariable).Where(f => !string.IsNullOrEmpty(f) && File.Exists(f)))
-            await RealRunnerTest(runnerRepo, f!, root, Check);
 
     // 4. Validation
     var bad = new AppDefinition { SourcePath = setup, Name = "A", Version = "1", Detection = DetectionMethod.Registry, DisplayNamePattern = "*" };
@@ -463,89 +460,4 @@ static async Task MacFlowTest(string root, Action<bool, string> Check)
     proj.App.MacApps = [];
     Check(PackageBuilder.Validate(proj.App).Any(e => e.Contains("bundle ID")), "mac: building without a bundle ID is refused");
     proj.App.MacApps = app.Mac!.Apps.ToList();
-
-    // Fake GitHub
-    int port = Random.Shared.Next(40001, 60000);
-    var prefix = $"http://localhost:{port}/";
-    using var listener = new HttpListener();
-    listener.Prefixes.Add(prefix);
-    listener.Start();
-    var log = new List<string>();
-    var puts = new List<string>();
-    JsonNode? dispatch = null;
-    long uploadedBytes = 0;
-    bool released = false, blobGotToken = false;
-    int runPolls = 0;
-    var server = Task.Run(async () =>
-    {
-        while (listener.IsListening)
-        {
-            HttpListenerContext ctx;
-            try { ctx = await listener.GetContextAsync(); } catch { break; }
-            var req = ctx.Request; var path = req.Url!.AbsolutePath; var m = req.HttpMethod;
-            string body = "";
-            if (path.Contains("/assets")) { using var ms = new MemoryStream(); await req.InputStream.CopyToAsync(ms); uploadedBytes = ms.Length; }
-            else body = await new StreamReader(req.InputStream).ReadToEndAsync();
-            string reply = "{}"; int code = 200;
-            var testId = dispatch?["inputs"]?["test_id"]?.GetValue<string>() ?? "";
-            if (m == "GET" && path == "/repos/me/mactest") reply = """{"private":true,"default_branch":"main"}""";
-            else if (m == "GET" && path.Contains("/contents/")) { code = 404; reply = """{"message":"Not Found"}"""; }
-            else if (m == "PUT" && path.Contains("/contents/")) { puts.Add(path); code = 201; }
-            else if (m == "POST" && path == "/repos/me/mactest/releases") { reply = """{"id":7}"""; code = 201; }
-            else if (m == "POST" && path == "/up/repos/me/mactest/releases/7/assets") { reply = """{"id":99}"""; code = 201; }
-            else if (m == "POST" && path.EndsWith("/dispatches")) { dispatch = JsonNode.Parse(body); code = 204; reply = ""; }
-            else if (m == "GET" && path.EndsWith("/workflows/packpilot-mac-test.yml/runs"))
-                reply = $$"""{"workflow_runs":[{"id":1,"display_title":"PackPilot Mac test other"},{"id":55,"display_title":"PackPilot Mac test {{testId}}","html_url":"https://github.example/run/55"}]}""";
-            else if (m == "GET" && path == "/repos/me/mactest/actions/runs/55")
-                reply = ++runPolls < 2 ? """{"status":"in_progress"}""" : """{"status":"completed","conclusion":"success"}""";
-            else if (m == "GET" && path == "/repos/me/mactest/actions/runs/55/artifacts")
-                reply = $$"""{"artifacts":[{"name":"packpilot-mac-test-{{testId}}","archive_download_url":"{{prefix}}dl/art"}]}""";
-            else if (m == "GET" && path == "/dl/art") { code = 302; ctx.Response.RedirectLocation = prefix + "blob/art"; reply = ""; }
-            else if (m == "GET" && path == "/blob/art")
-            {
-                blobGotToken = req.Headers["Authorization"] != null;
-                using var ms = new MemoryStream();
-                using (var z = new ZipArchive(ms, ZipArchiveMode.Create, true))
-                using (var w = new StreamWriter(z.CreateEntry("result.json").Open()))
-                    w.Write("""{"Verdict":"PASS","Where":"GitHub macOS runner (macOS 15.5, arm64)","RunAt":"2026-12-07 20:00:00 UTC","Steps":[{"Step":"Install (installer -pkg)","Ok":true,"Detail":"exit 0"},{"Step":"Detection: com.contoso.notes","Ok":true,"Detail":"Installed"}],"InstallOutput":"installer: The install was successful."}""");
-                ctx.Response.ContentType = "application/zip";
-                var zb = ms.ToArray();
-                ctx.Response.StatusCode = 200;
-                await ctx.Response.OutputStream.WriteAsync(zb);
-                ctx.Response.Close();
-                continue;
-            }
-            else if (m == "DELETE" && path == "/repos/me/mactest/releases/7") { released = true; code = 204; reply = ""; }
-            else { code = 404; reply = $$"""{"message":"unexpected {{m}} {{path}}"}"""; }
-            ctx.Response.StatusCode = code;
-            var bytes = System.Text.Encoding.UTF8.GetBytes(reply);
-            if (bytes.Length > 0) await ctx.Response.OutputStream.WriteAsync(bytes);
-            ctx.Response.Close();
-        }
-    });
-    var runner = new MacRunner("me/mactest", "tok", prefix.TrimEnd('/'), prefix + "up") { PollInterval = TimeSpan.FromMilliseconds(50) };
-    var result = await runner.RunAsync(proj, "macos-15", log.Add, CancellationToken.None);
-    listener.Stop();
-    Check(puts.Count == 2 && puts.Any(x => x.EndsWith(MacRunner.WorkflowPath)) && puts.Any(x => x.EndsWith(MacRunner.ScriptPath)), "mac runner: workflow and script added to the repo");
-    Check(uploadedBytes == new FileInfo(app.SourcePath).Length, "mac runner: the original .pkg is uploaded as a release asset");
-    var expected = JsonNode.Parse(dispatch?["inputs"]?["expected"]?.GetValue<string>() ?? "{}");
-    Check(dispatch?["inputs"]?["asset_id"]?.GetValue<string>() == "99" && expected?["apps"]?[0]?["id"]?.GetValue<string>() == "com.contoso.notes"
-          && expected?["kind"]?.GetValue<string>() == "pkg", "mac runner: workflow started with the asset and expected bundle IDs");
-    Check(result.Verdict == "PASS" && result.Where.Contains("macOS 15.5") && result.Steps.Any(s => s.Step.StartsWith("Detection")) && File.Exists(Path.Combine(result.ResultsFolder, "result.json")),
-          $"mac runner: results downloaded and read ({result.Verdict})");
-    Check(!blobGotToken, "mac runner: the GitHub token is not sent to the artifact storage redirect");
-    Check(released, "mac runner: draft release deleted afterwards");
-}
-
-
-// Real GitHub macOS runner (costs Actions minutes): PACKPILOT_MAC_RUNNER_REPO=owner/name, PACKPILOT_MAC_RUNNER_TOKEN.
-static async Task RealRunnerTest(string repo, string file, string root, Action<bool, string> Check)
-{
-    var app = InstallerAnalyzer.Analyze(file);
-    var proj = new Project { App = app, OutputRoot = Path.Combine(root, "runner-" + Path.GetFileNameWithoutExtension(file)) };
-    PackageBuilder.Build(proj);
-    var runner = new MacRunner(repo, Environment.GetEnvironmentVariable("PACKPILOT_MAC_RUNNER_TOKEN") ?? "");
-    var r = await runner.RunAsync(proj, MacRunner.DefaultRunner, l => Console.WriteLine("      [mac] " + l), CancellationToken.None);
-    foreach (var s in r.Steps) Console.WriteLine($"      {(s.Ok ? "ok  " : "FAIL")} {s.Step}: {s.Detail.Split('\n')[0]}");
-    Check(r.Verdict.StartsWith("PASS"), $"real runner {Path.GetFileName(file)}: {r.Verdict} on {r.Where}");
 }

@@ -1,0 +1,445 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using PackPilot.Core;
+using PackPilot.Core.Mac;
+
+namespace PackPilot.Mac;
+
+public partial class MainWindow : Window
+{
+    Project? _project;
+    CancellationTokenSource? _cts;
+    bool _busy;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        OutputBox.Text = Settings.Get("OutputFolder") is { Length: > 0 } o ? o : Settings.DefaultOutput;
+        ConvertDmgBox.IsChecked = Settings.Get("ConvertDmg") != "false";
+        RemoveAfterBox.IsChecked = Settings.Get("RemoveAfterTest") != "false";
+        ConvertDmgBox.IsCheckedChanged += (_, _) => Settings.Set("ConvertDmg", ConvertDmgBox.IsChecked == true ? "true" : "false");
+        RemoveAfterBox.IsCheckedChanged += (_, _) => Settings.Set("RemoveAfterTest", RemoveAfterBox.IsChecked == true ? "true" : "false");
+        foreach (var tb in new[] { NameBox, VersionBox, PublisherBox, DescriptionBox, MinOsBox })
+            tb.TextChanged += (_, _) => OnFormChanged();
+        IgnoreVersionBox.IsCheckedChanged += (_, _) => OnFormChanged();
+        AddHandler(DragDrop.DragOverEvent, (_, e) => e.DragEffects = e.Data.Contains(DataFormats.Files) ? DragDropEffects.Copy : DragDropEffects.None);
+        AddHandler(DragDrop.DropEvent, async (_, e) =>
+        {
+            var path = e.Data.GetFiles()?.Select(f => f.TryGetLocalPath()).FirstOrDefault(p => p != null);
+            if (path != null) await ImportAsync(path);
+        });
+        DragDrop.SetAllowDrop(this, true);
+
+        Log($"PackPilot for Mac {typeof(MainWindow).Assembly.GetName().Version?.ToString(3)} ready.");
+        if (!Shell.IsMac) Log("This build only works on macOS.");
+        else if (!File.Exists(DmgConverter.SingleScript)) Log($"DMG converter script missing: {DmgConverter.SingleScript}");
+    }
+
+    // ── Log and busy state ────────────────────────────────────────────────────
+    void Log(string text)
+    {
+        if (!Dispatcher.UIThread.CheckAccess()) { Dispatcher.UIThread.Post(() => Log(text)); return; }
+        LogBox.Text += $"{DateTime.Now:HH:mm:ss}  {text}\n";
+        LogBox.CaretIndex = LogBox.Text.Length;
+    }
+
+    void SetBusy(bool busy, string status = "Ready.")
+    {
+        _busy = busy;
+        StatusText.Text = status;
+        OpenButton.IsEnabled = ConvertFolderButton.IsEnabled = OpenProjectButton.IsEnabled = DropZone.IsEnabled = !busy;
+        FormPanel.IsEnabled = ActionPanel.IsEnabled = !busy && _project != null;
+        CancelButton.IsVisible = busy && _cts != null;
+    }
+
+    void OnCancel(object? sender, RoutedEventArgs e) => _cts?.Cancel();
+
+    Task Error(string title, Exception ex)
+    {
+        Log($"{title}: {ex.Message}");
+        return Dialogs.Show(this, title, ex.Message);
+    }
+
+    // ── Import ────────────────────────────────────────────────────────────────
+    async void OnBrowse(object? sender, RoutedEventArgs e)
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Choose a .pkg or .dmg",
+            FileTypeFilter = new[] { new FilePickerFileType("Mac installers") { Patterns = new[] { "*.pkg", "*.mpkg", "*.dmg" } } },
+        });
+        if (files.FirstOrDefault()?.TryGetLocalPath() is { } path) await ImportAsync(path);
+    }
+
+    string OutputRoot => string.IsNullOrWhiteSpace(OutputBox.Text) ? Settings.DefaultOutput : OutputBox.Text.Trim();
+
+    async Task ImportAsync(string path)
+    {
+        if (_busy) return;
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        if (ext is not (".pkg" or ".mpkg" or ".dmg"))
+        {
+            await Dialogs.Show(this, "PackPilot", "PackPilot for Mac takes .pkg and .dmg files. For .exe, .msi and .ps1 use PackPilot for Windows.");
+            return;
+        }
+        _cts = new CancellationTokenSource();
+        SetBusy(true, $"Reading {Path.GetFileName(path)}...");
+        try
+        {
+            var source = path;
+            string? convertedFrom = null;
+            byte[]? logo = null;
+            if (ext == ".dmg")
+            {
+                logo = await MacIcon.FromDmgAsync(path);
+                if (ConvertDmgBox.IsChecked == true)
+                {
+                    var pkg = await ConvertDmgAsync(path, _cts.Token);
+                    if (pkg == null) return;
+                    if (pkg != path) { convertedFrom = path; source = pkg; }
+                }
+            }
+            var app = await Task.Run(() => InstallerAnalyzer.Analyze(source));
+            if (convertedFrom != null)
+            {
+                // The converted package is unsigned and has no title: name and publisher come from the app in the DMG.
+                var first = app.MacApps.FirstOrDefault();
+                if (first != null && first.Path.EndsWith(".app")) app.Name = Path.GetFileNameWithoutExtension(first.Path);
+                try
+                {
+                    var dmgInfo = await Task.Run(() => MacPackage.Read(convertedFrom));
+                    if (dmgInfo.Signature.Organization.Length > 0) app.Publisher = dmgInfo.Signature.Organization;
+                    if (dmgInfo.MinimumOs.Length > 0) app.MacMinimumOs = dmgInfo.MinimumOs;
+                }
+                catch { }
+                app.AnalyzerNotes = $"Converted from {Path.GetFileName(convertedFrom)} with Convert-DmgToIntunePkg.sh: an unsigned component package that installs the app to /Applications; the app keeps its own code signature. " + app.AnalyzerNotes;
+            }
+            if (logo == null && app.MacApps.FirstOrDefault()?.Path is { } appPath && Directory.Exists(appPath)) logo = await MacIcon.FromAppAsync(appPath);
+
+            _project = new Project { App = app, OutputRoot = OutputRoot, Logo = logo };
+            _project.Logged = Log;
+            _project.Note($"Imported {path} ({Util.FormatSize(app.SourceSize)}, SHA-256 {app.SourceSha256}).");
+            if (convertedFrom != null) _project.Note($"Converted it to {source}.");
+            _project.Note($"Identified it as {app.EngineLabel} (confidence {app.Confidence}).");
+            _project.Note($"Signature: {app.Signature}.");
+            if (app.MacApps.Count > 0) _project.Note("Bundles for detection: " + string.Join(", ", app.MacApps.Select(b => $"{b.Id} {b.Version}")) + ".");
+            if (app.Mac != null) foreach (var w in app.Mac.Warnings) _project.Note("Check: " + w);
+            if (app.MacApps.Count == 0) Log("No app bundle found: enter the bundle ID and version under Detection before you build.");
+            LoadForm();
+        }
+        catch (OperationCanceledException) { Log("Cancelled."); }
+        catch (Exception ex) { await Error("Could not read the file", ex); }
+        finally { _cts = null; SetBusy(false); RefreshStatus(); }
+    }
+
+    /// <summary>Runs Convert-DmgToIntunePkg.sh. Returns the .pkg, the DMG itself if the user chose to keep it, or null to stop.</summary>
+    async Task<string?> ConvertDmgAsync(string dmg, CancellationToken ct)
+    {
+        var folder = Path.Combine(OutputRoot, "Converted");
+        Directory.CreateDirectory(folder);
+        var pkg = Path.Combine(folder, Path.GetFileNameWithoutExtension(dmg) + ".pkg");
+        if (File.Exists(pkg))
+        {
+            var answer = await Dialogs.Show(this, "Converted package exists", $"{pkg} already exists.", "Convert again", "Use it", "Cancel");
+            if (answer == "Use it") return pkg;
+            if (answer != "Convert again") return null;
+            File.Delete(pkg);
+        }
+        SetBusy(true, $"Converting {Path.GetFileName(dmg)} to a .pkg...");
+        Log($"Converting {dmg} with Convert-DmgToIntunePkg.sh...");
+        var r = await DmgConverter.ConvertAsync(dmg, pkg, null, l => Log("  " + l), ct);
+        if (!r.Ok && r.Apps.Count > 1)
+        {
+            var pick = await Dialogs.Choose(this, "Pick the app", "The disk image holds more than one app. Which one should the package install?", r.Apps);
+            if (pick == null) return null;
+            pkg = Path.Combine(folder, Path.GetFileNameWithoutExtension(pick) + ".pkg");
+            if (File.Exists(pkg)) File.Delete(pkg);
+            r = await DmgConverter.ConvertAsync(dmg, pkg, pick, l => Log("  " + l), ct);
+        }
+        if (r.Ok) return pkg;
+        var last = string.Join("\n", r.Output.Split('\n').Where(l => l.StartsWith("ERROR")).DefaultIfEmpty(r.Output.Split('\n').LastOrDefault() ?? ""));
+        var choice = await Dialogs.Show(this, "Could not convert the DMG",
+            last + "\n\nYou can upload the DMG itself instead (Intune macOS app (DMG): Intune copies the .app to /Applications).",
+            "Use the DMG as is", "Cancel");
+        return choice == "Use the DMG as is" ? dmg : null;
+    }
+
+    async void OnConvertFolder(object? sender, RoutedEventArgs e)
+    {
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "Folder with .dmg files (searched recursively)" });
+        if (folders.FirstOrDefault()?.TryGetLocalPath() is not { } folder) return;
+        _cts = new CancellationTokenSource();
+        SetBusy(true, $"Converting the DMGs in {folder}...");
+        try
+        {
+            Log($"Converting every .dmg under {folder} with Convert-DmgDirectoryToIntunePkg.sh. Each .pkg goes beside its .dmg; existing ones are skipped.");
+            var code = await DmgConverter.ConvertFolderAsync(folder, l => Log("  " + l), _cts.Token);
+            Log(code == 0 ? "Folder converted." : "Some DMGs could not be converted; see the log above.");
+            Shell.Open(folder);
+        }
+        catch (OperationCanceledException) { Log("Stopped."); }
+        catch (Exception ex) { await Error("Folder conversion failed", ex); }
+        finally { _cts = null; SetBusy(false); }
+    }
+
+    async void OnOpenProject(object? sender, RoutedEventArgs e)
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Open a PackPilot project (project.json)",
+            FileTypeFilter = new[] { new FilePickerFileType("PackPilot project") { Patterns = new[] { "project.json" } } },
+        });
+        if (files.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
+        try
+        {
+            var p = Project.Load(path);
+            if (!p.App.IsMac) { await Dialogs.Show(this, "PackPilot", "That is a Windows app project. Open it in PackPilot for Windows."); return; }
+            p.Logged = Log;
+            _project = p;
+            LoadForm();
+            Log($"Opened {path}.");
+        }
+        catch (Exception ex) { await Error("Could not open the project", ex); }
+        finally { SetBusy(false); RefreshStatus(); }
+    }
+
+    // ── Form ──────────────────────────────────────────────────────────────────
+    bool _loading;
+
+    void LoadForm()
+    {
+        if (_project == null) return;
+        _loading = true;
+        try
+        {
+            var a = _project.App;
+            DropTitle.Text = a.SetupFileName;
+            DropSub.Text = a.SourcePath;
+            NameBox.Text = a.Name; VersionBox.Text = a.Version; PublisherBox.Text = a.Publisher; DescriptionBox.Text = a.Description;
+            MinOsBox.Text = a.MacMinimumOs;
+            IgnoreVersionBox.IsChecked = a.MacIgnoreVersion;
+            AppRows.Children.Clear();
+            foreach (var b in a.MacApps) AddRow(b.Id, b.Version, b.Path);
+            if (a.MacApps.Count == 0) AddRow("", "", "");
+            if (_project.FolderName != null) OutputBox.Text = _project.OutputRoot;
+            OutputBox.IsEnabled = OutputButton.IsEnabled = _project.FolderName == null;
+            var m = a.Mac;
+            FoundText.Text = string.Join("\n", new[]
+            {
+                $"{a.EngineLabel} · {Util.FormatSize(a.SourceSize)}",
+                $"Signature: {a.Signature}",
+                m == null ? null : $"Notarization ticket stapled: {(m.NotarizationStapled ? "yes" : "no")}",
+                m != null && m.Architectures.Length > 0 ? $"Architectures: {m.Architectures}" : null,
+                m != null && m.Components.Count > 0 ? $"Components installed by default: {m.Components.Count}" : null,
+                m != null && m.Scripts.Count > 0 ? $"Install scripts: {string.Join(", ", m.Scripts)}" : null,
+                m != null && m.ReadError.Length > 0 ? "Could not read the contents: " + m.ReadError : null,
+                a.AnalyzerNotes.Length > 0 ? a.AnalyzerNotes : null,
+            }.Where(x => x != null));
+            ShowLogo();
+        }
+        finally { _loading = false; }
+        SetBusy(false);
+        RefreshStatus();
+    }
+
+    void AddRow(string id, string version, string path)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("2*,8,*,8,2*,8,Auto") };
+        var idBox = new TextBox { Text = id, Watermark = "com.vendor.app" };
+        var vBox = new TextBox { Text = version, Watermark = "1.2.3" };
+        var pBox = new TextBox { Text = path, Watermark = "/Applications/App.app" };
+        var remove = new Button { Content = "Remove" };
+        Grid.SetColumn(idBox, 0); Grid.SetColumn(vBox, 2); Grid.SetColumn(pBox, 4); Grid.SetColumn(remove, 6);
+        grid.Children.AddRange(new Control[] { idBox, vBox, pBox, remove });
+        foreach (var tb in new[] { idBox, vBox, pBox }) tb.TextChanged += (_, _) => OnFormChanged();
+        remove.Click += (_, _) => { AppRows.Children.Remove(grid); OnFormChanged(); };
+        AppRows.Children.Add(grid);
+    }
+
+    void OnAddBundle(object? sender, RoutedEventArgs e) => AddRow("", "", "");
+
+    List<MacBundle> ReadRows() => AppRows.Children.OfType<Grid>()
+        .Select(g => g.Children.OfType<TextBox>().Select(t => (t.Text ?? "").Trim()).ToArray())
+        .Where(v => v[0].Length > 0)
+        .Select(v => new MacBundle(v[0], v[1], v[2])).ToList();
+
+    void ReadForm()
+    {
+        if (_project == null) return;
+        var a = _project.App;
+        a.Name = NameBox.Text?.Trim() ?? ""; a.Version = VersionBox.Text?.Trim() ?? "";
+        a.Publisher = PublisherBox.Text?.Trim() ?? ""; a.Description = DescriptionBox.Text?.Trim() ?? "";
+        a.MacMinimumOs = MinOsBox.Text?.Trim() ?? "";
+        a.MacIgnoreVersion = IgnoreVersionBox.IsChecked == true;
+        a.MacApps = ReadRows();
+        if (_project.FolderName == null) _project.OutputRoot = OutputRoot;
+    }
+
+    void OnFormChanged()
+    {
+        if (_loading || _project == null) return;
+        ReadForm();
+        RefreshStatus();
+    }
+
+    void RefreshStatus()
+    {
+        var p = _project;
+        if (p == null) return;
+        BuildStatus.Text = p.Package == null ? "Encrypt and verify the package for Intune."
+            : p.PackageStale ? "Settings changed since the last build: build again."
+            : $"{Path.GetFileName(p.PackageFile)}, {Util.FormatSize(p.Package.PackageSize)}, verified {p.Package.BuiltAt:HH:mm}.";
+        var t = p.LastTest;
+        if (t == null) { VerdictText.Text = "Not tested."; VerdictBorder.Background = new SolidColorBrush(Color.Parse("#F1F5F9")); }
+        else
+        {
+            bool current = t.PackageSha256 == p.Package?.PackageSha256 && !p.PackageStale;
+            VerdictText.Text = $"{t.Verdict} · {t.RunAt}\n{t.Where}" + (current ? "" : "\nThis result is for an earlier build.");
+            VerdictBorder.Background = new SolidColorBrush(Color.Parse(t.Verdict == "PASS" ? "#DCFCE7" : t.Verdict.StartsWith("PASS") ? "#FEF3C7" : "#FEE2E2"));
+        }
+        var u = p.Uploads.LastOrDefault();
+        UploadStatus.Text = u == null ? "Creates or updates a macOS app in Intune and can assign it."
+            : $"Uploaded {u.At:yyyy-MM-dd HH:mm} to {u.Cloud} ({u.Assignment}).";
+    }
+
+    // ── Logo ──────────────────────────────────────────────────────────────────
+    void ShowLogo()
+    {
+        if (_project?.Logo is { } png)
+        {
+            try { LogoImage.Source = new Bitmap(new MemoryStream(png)); return; } catch { }
+        }
+        LogoImage.Source = null;
+    }
+
+    async void OnChooseLogo(object? sender, RoutedEventArgs e)
+    {
+        if (_project == null) return;
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Choose a logo (PNG, JPEG, ICNS or an app)",
+            FileTypeFilter = new[] { new FilePickerFileType("Images") { Patterns = new[] { "*.png", "*.jpg", "*.jpeg", "*.icns", "*.heic" } } },
+        });
+        if (files.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
+        var png = path.EndsWith(".app") ? await MacIcon.FromAppAsync(path) : await MacIcon.ToPngAsync(path);
+        if (png == null) { await Dialogs.Show(this, "Logo", "Could not read that image."); return; }
+        _project.Logo = png;
+        ShowLogo();
+        if (_project.FolderName != null) { PackageBuilder.Finish(_project); }
+        Log("Logo set.");
+    }
+
+    void OnRemoveLogo(object? sender, RoutedEventArgs e)
+    {
+        if (_project == null) return;
+        _project.Logo = null;
+        ShowLogo();
+    }
+
+    async void OnChooseOutput(object? sender, RoutedEventArgs e)
+    {
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "Output folder" });
+        if (folders.FirstOrDefault()?.TryGetLocalPath() is not { } folder) return;
+        OutputBox.Text = folder;
+        Settings.Set("OutputFolder", folder);
+        OnFormChanged();
+    }
+
+    // ── Build, test, upload ───────────────────────────────────────────────────
+    async Task<bool> BuildAsync()
+    {
+        var p = _project!;
+        ReadForm();
+        var errors = PackageBuilder.Validate(p.App);
+        if (errors.Count > 0) { await Dialogs.Show(this, "Check the settings", string.Join("\n", errors)); return false; }
+        Settings.Set("OutputFolder", p.OutputRoot);
+        SetBusy(true, "Building...");
+        try
+        {
+            await Task.Run(() => PackageBuilder.Build(p));
+            Log($"Built {p.PackageFile}.");
+            return true;
+        }
+        catch (Exception ex) { await Error("Build failed", ex); return false; }
+        finally { SetBusy(false); LoadForm(); }
+    }
+
+    async void OnBuild(object? sender, RoutedEventArgs e)
+    {
+        if (_project != null) await BuildAsync();
+    }
+
+    async void OnTest(object? sender, RoutedEventArgs e)
+    {
+        var p = _project;
+        if (p == null) return;
+        if (!Shell.IsMac) { await Dialogs.Show(this, "Test on this Mac", "The test only runs on macOS."); return; }
+        ReadForm();
+        bool remove = RemoveAfterBox.IsChecked == true;
+        var what = p.App.Kind == InstallerKind.MacPkg ? $"runs installer -pkg on {p.App.SetupFileName} as root" : $"copies the apps in {p.App.SetupFileName} to /Applications";
+        if (await Dialogs.Show(this, "Test on this Mac",
+                $"PackPilot {what}, like Intune would, then checks the signature, Gatekeeper and detection.\n\n" +
+                "macOS asks for your password to install." +
+                (remove ? " Afterwards PackPilot removes the app bundles it installed and forgets the package receipt (another password prompt). Files that install scripts put elsewhere stay."
+                        : " The app stays installed afterwards.") +
+                "\n\nIf the app is already on this Mac, the result is less useful: remove it first, or test on another Mac.",
+                "Install and test", "Cancel") != "Install and test") return;
+        if (p.PackageStale)
+        {
+            Log("Settings changed since the last build (or no build yet): building first.");
+            if (!await BuildAsync()) return;
+        }
+        _cts = new CancellationTokenSource();
+        SetBusy(true, "Testing on this Mac...");
+        try
+        {
+            var result = await new LocalTest(p, Log).RunAsync(remove, _cts.Token);
+            p.Tests.Add(result);
+            p.Note($"Test {result.RunId} on {result.Where}: {result.Verdict}. " + string.Join("; ", result.Steps.Select(s => $"{s.Step} {(s.Ok ? "pass" : s.Warning ? "warning" : "FAIL")}")));
+            DeploymentKit.Write(p);
+            PackageBuilder.Finish(p);
+            if (result.Verdict == "PASS") Log("Test passed.");
+            else
+            {
+                var problems = result.Steps.Where(s => !s.Ok).Select(s => $"• {(s.Warning ? "Warning: " : "")}{s.Step}: {s.Detail.Split('\n')[0]}");
+                await Dialogs.Show(this, $"Test {(result.Verdict.StartsWith("PASS") ? "passed with warnings" : "failed")}",
+                    string.Join("\n\n", problems) + "\n\nDetails are in the report and in " + result.ResultsFolder);
+            }
+        }
+        catch (OperationCanceledException) { Log("Test cancelled."); }
+        catch (Exception ex) { await Error("Test failed", ex); }
+        finally { _cts = null; SetBusy(false); RefreshStatus(); }
+    }
+
+    async void OnUpload(object? sender, RoutedEventArgs e)
+    {
+        var p = _project;
+        if (p == null) return;
+        ReadForm();
+        if (p.PackageStale)
+        {
+            Log("Settings changed since the last build (or no build yet): building first.");
+            if (!await BuildAsync()) return;
+        }
+        await new UploadWindow(p).ShowDialog(this);
+        RefreshStatus();
+    }
+
+    void OnOpenReport(object? sender, RoutedEventArgs e) { if (_project != null && File.Exists(_project.ReportPath)) Shell.Open(_project.ReportPath); else Log("Build first."); }
+    void OnOpenGuide(object? sender, RoutedEventArgs e)
+    {
+        var f = _project == null ? null : Path.Combine(_project.DeployDir, "DEPLOYMENT.md");
+        if (f != null && File.Exists(f)) Shell.Open(f); else Log("Build first.");
+    }
+    void OnShowFolder(object? sender, RoutedEventArgs e)
+    {
+        if (_project == null) return;
+        if (Directory.Exists(_project.Folder)) Shell.Open(_project.Folder); else Shell.Reveal(_project.App.SourcePath);
+    }
+}

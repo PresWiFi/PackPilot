@@ -79,7 +79,7 @@ public static class DeploymentKit
         L($"   - Name: `{a.Name}`");
         L($"   - Description: `{(a.Description.Length > 0 ? a.Description : a.Name)}`");
         L($"   - Publisher: `{a.Publisher}`");
-        if (p.Logo != null) L("   - Logo: `Deploy\\Logo.png`");
+        if (p.Logo != null) L($"   - Logo: `{Path.Combine("Deploy", "Logo.png")}`");
         L("3. **Requirements**");
         L($"   - Minimum operating system: macOS {a.MacMinimumOs}");
         L("4. **Detection rules**");
@@ -291,7 +291,7 @@ public static class DeploymentKit
         L($"   - Description: `{a.Description}`");
         L($"   - Publisher: `{a.Publisher}`");
         L($"   - App version: `{a.Version}`");
-        if (p.Logo != null) L("   - Logo: `Deploy\\Logo.png`");
+        if (p.Logo != null) L($"   - Logo: `{Path.Combine("Deploy", "Logo.png")}`");
         L("3. **Program**");
         L($"   - Install command: `{AppDefinition.InstallCommand}`");
         L($"   - Uninstall command: `{AppDefinition.UninstallCommand}`");

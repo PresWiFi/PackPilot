@@ -102,7 +102,7 @@ public static class Report
         A(a.IsMac ? "<section><h2>Mac test</h2>" : "<section><h2>Windows Sandbox test</h2>");
         if (t == null)
         {
-            A(a.IsMac ? "<p class=\"muted\">Not run yet. In PackPilot, click <b>Test on a Mac runner</b>.</p>"
+            A(a.IsMac ? "<p class=\"muted\">Not run yet. In PackPilot, click <b>Test on this Mac</b>.</p>"
                       : "<p class=\"muted\">Not run yet. In PackPilot, click <b>Test in Sandbox</b>.</p>");
         }
         else if (a.IsMac)
@@ -110,7 +110,7 @@ public static class Report
             A($"<p>Run <code>{H(t.RunId)}</code> at {H(t.RunAt)} on {H(t.Where)}. Results and logs: <code>{H(t.ResultsFolder)}</code></p>");
             A("<table class=\"steps\"><tr><th>Step</th><th>Result</th><th>Detail</th></tr>");
             foreach (var s in t.Steps)
-                A($"<tr><td>{H(s.Step)}</td><td><span class=\"pill {(s.Ok ? "pass" : "fail")}\">{(s.Ok ? "PASS" : "FAIL")}</span></td><td>{H(s.Detail)}</td></tr>");
+                A($"<tr><td>{H(s.Step)}</td><td><span class=\"pill {(s.Ok ? "pass" : s.Warning ? "warn" : "fail")}\">{(s.Ok ? "PASS" : s.Warning ? "WARN" : "FAIL")}</span></td><td>{H(s.Detail)}</td></tr>");
             A("</table>");
             if (!string.IsNullOrWhiteSpace(t.InstallOutput))
                 A($"<h3>Install output</h3><div class=\"code\"><pre>{H(t.InstallOutput.Trim())}</pre></div>");

@@ -67,3 +67,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Avalonia, SkiaSharp, HarfBuzzSharp (PackPilot for Mac)
+
+PackPilot for Mac's window is built with Avalonia (https://github.com/AvaloniaUI/Avalonia), MIT License, Copyright (c) AvaloniaUI OÜ and contributors. It includes SkiaSharp and HarfBuzzSharp (https://github.com/mono/SkiaSharp), MIT License, Copyright (c) 2015-2016 Xamarin, Inc. and Copyright (c) 2017-2018 Microsoft Corporation, which bundle Skia (BSD 3-Clause, Copyright (c) 2011 Google Inc.) and HarfBuzz (Old MIT License).

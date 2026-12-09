@@ -1,0 +1,151 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="PackPilot.Mac.MainWindow"
+        Title="PackPilot"
+        Width="1100" Height="820" MinWidth="900" MinHeight="640"
+        Background="#F8FAFC">
+  <DockPanel>
+    <!-- Header -->
+    <Border DockPanel.Dock="Top" Background="White" BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="16,10">
+      <DockPanel>
+        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <Image Source="avares://PackPilot/Assets/PackPilot.png" Width="28" Height="28" />
+          <TextBlock Text="PackPilot" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <TextBlock Text="Intune macOS apps" Classes="muted" VerticalAlignment="Center" />
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+          <Button x:Name="OpenButton" Content="Open .pkg or .dmg..." Click="OnBrowse" />
+          <Button x:Name="ConvertFolderButton" Content="Convert a folder of DMGs..." Click="OnConvertFolder" />
+          <Button x:Name="OpenProjectButton" Content="Open project..." Click="OnOpenProject" />
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <!-- Log -->
+    <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="12,8">
+      <DockPanel>
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+          <Button x:Name="CancelButton" DockPanel.Dock="Right" Content="Cancel" IsVisible="False" Click="OnCancel" />
+          <TextBlock x:Name="StatusText" Classes="muted" VerticalAlignment="Center" Text="Ready." />
+        </DockPanel>
+        <TextBox x:Name="LogBox" Height="150" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True"
+                 FontFamily="Menlo, Monaco, monospace" FontSize="11" />
+      </DockPanel>
+    </Border>
+
+    <Grid ColumnDefinitions="*,340" Margin="16">
+      <!-- Form -->
+      <ScrollViewer Grid.Column="0" Margin="0,0,16,0">
+        <StackPanel>
+          <Border x:Name="DropZone" Classes="card" DragDrop.AllowDrop="True" Background="#EFF6FF" BorderBrush="#93C5FD" Padding="18">
+            <StackPanel Spacing="4">
+              <TextBlock x:Name="DropTitle" Classes="h" Text="Drop a .pkg or .dmg here" />
+              <TextBlock x:Name="DropSub" Classes="muted" Text="Or use Open. A drag-and-drop .dmg is turned into a .pkg with Convert-DmgToIntunePkg.sh." />
+              <CheckBox x:Name="ConvertDmgBox" Content="Convert DMGs to PKG" IsChecked="True" Margin="0,6,0,0"
+                        ToolTip.Tip="Off: upload the DMG itself as an Intune macOS app (DMG)." />
+            </StackPanel>
+          </Border>
+
+          <StackPanel x:Name="FormPanel" IsEnabled="False">
+            <Border Classes="card">
+              <StackPanel>
+                <TextBlock Classes="h" Text="What PackPilot found" />
+                <SelectableTextBlock x:Name="FoundText" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0" Text="Nothing yet." />
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel>
+                <TextBlock Classes="h" Text="App information" />
+                <Grid ColumnDefinitions="*,12,*">
+                  <StackPanel Grid.Column="0">
+                    <TextBlock Classes="label" Text="Name" />
+                    <TextBox x:Name="NameBox" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="2">
+                    <TextBlock Classes="label" Text="Version" />
+                    <TextBox x:Name="VersionBox" />
+                  </StackPanel>
+                </Grid>
+                <TextBlock Classes="label" Text="Publisher" />
+                <TextBox x:Name="PublisherBox" />
+                <TextBlock Classes="label" Text="Description" />
+                <TextBox x:Name="DescriptionBox" AcceptsReturn="True" TextWrapping="Wrap" Height="60" />
+                <TextBlock Classes="label" Text="Logo" />
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                  <Border Width="56" Height="56" Background="#F1F5F9" CornerRadius="6">
+                    <Image x:Name="LogoImage" Width="48" Height="48" />
+                  </Border>
+                  <Button Content="Choose..." Click="OnChooseLogo" VerticalAlignment="Center" />
+                  <Button Content="Remove" Click="OnRemoveLogo" VerticalAlignment="Center" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel>
+                <TextBlock Classes="h" Text="Detection and requirements" />
+                <TextBlock Classes="muted" Margin="0,4,0,0"
+                           Text="Intune reports the app installed when each bundle ID below is on the Mac at the version shown or later. The first one is the primary app." />
+                <Grid ColumnDefinitions="2*,8,*,8,2*,8,Auto" Margin="0,10,0,2">
+                  <TextBlock Grid.Column="0" Classes="label" Margin="0" Text="Bundle ID" />
+                  <TextBlock Grid.Column="2" Classes="label" Margin="0" Text="Version" />
+                  <TextBlock Grid.Column="4" Classes="label" Margin="0" Text="Path" />
+                </Grid>
+                <StackPanel x:Name="AppRows" Spacing="6" />
+                <Button Content="Add bundle" Click="OnAddBundle" Margin="0,8,0,0" />
+                <CheckBox x:Name="IgnoreVersionBox" Content="Ignore app version (for apps that update themselves)" Margin="0,8,0,0" />
+                <TextBlock Classes="label" Text="Minimum macOS" />
+                <TextBox x:Name="MinOsBox" Width="120" HorizontalAlignment="Left" />
+              </StackPanel>
+            </Border>
+
+            <Border Classes="card">
+              <StackPanel>
+                <TextBlock Classes="h" Text="Output" />
+                <TextBlock Classes="label" Text="Folder (projects are created inside it)" />
+                <DockPanel>
+                  <Button x:Name="OutputButton" DockPanel.Dock="Right" Content="Choose..." Click="OnChooseOutput" Margin="8,0,0,0" />
+                  <TextBox x:Name="OutputBox" />
+                </DockPanel>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- Actions -->
+      <StackPanel Grid.Column="1" x:Name="ActionPanel" IsEnabled="False">
+        <Border Classes="card">
+          <StackPanel Spacing="6">
+            <Button x:Name="BuildButton" Classes="primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="OnBuild" Content="1   Build" />
+            <TextBlock x:Name="BuildStatus" Classes="muted" Text="Encrypt and verify the package for Intune." />
+          </StackPanel>
+        </Border>
+        <Border Classes="card">
+          <StackPanel Spacing="6">
+            <Button x:Name="TestButton" Classes="primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="OnTest" Content="2   Test on this Mac" />
+            <TextBlock Classes="muted" Text="Installs it here as Intune would (asks for your password), then checks signature, Gatekeeper and detection." />
+            <CheckBox x:Name="RemoveAfterBox" Content="Remove the app after the test" IsChecked="True" />
+            <Border x:Name="VerdictBorder" CornerRadius="6" Padding="10,6" Background="#F1F5F9" Margin="0,4,0,0">
+              <TextBlock x:Name="VerdictText" TextWrapping="Wrap" FontSize="12" Text="Not tested." />
+            </Border>
+          </StackPanel>
+        </Border>
+        <Border Classes="card">
+          <StackPanel Spacing="6">
+            <Button x:Name="UploadButton" Classes="primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="OnUpload" Content="3   Upload to Intune" />
+            <TextBlock x:Name="UploadStatus" Classes="muted" Text="Creates or updates a macOS app in Intune and can assign it." />
+          </StackPanel>
+        </Border>
+        <Border Classes="card">
+          <StackPanel Spacing="6">
+            <Button Content="Open report" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="OnOpenReport" />
+            <Button Content="Open deployment guide" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="OnOpenGuide" />
+            <Button Content="Show project in Finder" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="OnShowFolder" />
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </Grid>
+  </DockPanel>
+</Window>
