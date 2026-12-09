@@ -141,7 +141,7 @@ public class IntuneUploader
     {
         InstallerKind.MacPkg => "macOSPkgApp",
         InstallerKind.MacDmg => "macOSDmgApp",
-        InstallerKind.MacScript => "deviceShellScript",
+        InstallerKind.MacScript => a.MacScriptAsApp ? "macOSPkgApp" : "deviceShellScript",
         _ => "win32LobApp",
     };
 
@@ -149,13 +149,13 @@ public class IntuneUploader
     {
         InstallerKind.MacPkg => "macOS app (PKG)",
         InstallerKind.MacDmg => "macOS app (DMG)",
-        InstallerKind.MacScript => "macOS shell script",
+        InstallerKind.MacScript => a.MacScriptAsApp ? "macOS app (PKG)" : "macOS shell script",
         _ => "Win32 app",
     };
 
     public static JsonObject BuildAppBody(Project p)
     {
-        var body = p.App.IsMac ? BuildMacBody(p) : BuildWin32Body(p);
+        var body = p.App.UploadsAsMacApp ? BuildMacBody(p) : BuildWin32Body(p);
         // Left out when there is no logo, so updating an app keeps the logo it has.
         if (p.Logo is { Length: > 0 })
             body["largeIcon"] = new JsonObject
@@ -179,13 +179,15 @@ public class IntuneUploader
     static JsonObject BuildMacBody(Project p)
     {
         var a = p.App;
-        var included = new JsonArray(a.MacApps.Select(b => (JsonNode)new JsonObject
+        // A script delivered as an app is detected by its package receipt, which Intune checks like a bundle ID.
+        List<Mac.MacBundle> apps = a.IsScriptApp ? [new Mac.MacBundle(a.MacScriptPackageId, a.Version, "")] : a.MacApps;
+        var included = new JsonArray(apps.Select(b => (JsonNode)new JsonObject
         {
             ["@odata.type"] = "#microsoft.graph.macOSIncludedApp",
             ["bundleId"] = b.Id,
             ["bundleVersion"] = b.Version,
         }).ToArray());
-        var primary = a.MacApps.FirstOrDefault();
+        var primary = apps.FirstOrDefault();
         return new JsonObject
         {
             ["@odata.type"] = "#microsoft.graph." + AppType(a),
@@ -194,9 +196,10 @@ public class IntuneUploader
             ["publisher"] = a.Publisher.Length > 0 ? a.Publisher : "Unknown publisher",
             ["developer"] = "",
             ["owner"] = "",
-            ["notes"] = $"Packaged with PackPilot. Source: {a.SetupFileName} (SHA-256 {a.SourceSha256}).",
+            ["notes"] = $"Packaged with PackPilot. Source: {a.SetupFileName} (SHA-256 {a.SourceSha256})" +
+                        (a.IsScriptApp ? ", run as the postinstall script of a PackPilot package." : "."),
             ["isFeatured"] = false,
-            ["fileName"] = a.SetupFileName,
+            ["fileName"] = a.IsScriptApp ? Path.GetFileName(p.ScriptPkgFile) : a.SetupFileName,
             ["primaryBundleId"] = primary?.Id ?? "",
             ["primaryBundleVersion"] = primary?.Version ?? "",
             ["includedApps"] = included,
@@ -302,7 +305,7 @@ public class IntuneUploader
     public async Task<UploadResult> UploadAsync(Project p, UploadOptions opt, Action<string> log, Action<double> progress, CancellationToken ct)
     {
         if (p.Package == null || !File.Exists(p.PackageFile)) throw new InvalidOperationException("Build the package first.");
-        if (p.App.IsMacScript) return await UploadScriptAsync(p, opt, log, progress, ct);
+        if (p.App.IsShellScriptUpload) return await UploadScriptAsync(p, opt, log, progress, ct);
         var pkg = ReadPackage(p.PackageFile);
         var body = BuildAppBody(p);
 
@@ -328,7 +331,7 @@ public class IntuneUploader
         var file = await GraphAsync(HttpMethod.Post, $"{appPath}/contentVersions/{cvId}/files", new JsonObject
         {
             ["@odata.type"] = "#microsoft.graph.mobileAppContentFile",
-            ["name"] = p.App.IsMac ? p.App.SetupFileName : Path.GetFileName(p.PackageFile),
+            ["name"] = p.App.IsMac ? p.App.SetupFileName : p.App.IsScriptApp ? Path.GetFileName(p.ScriptPkgFile) : Path.GetFileName(p.PackageFile),
             ["size"] = pkg.UnencryptedSize,
             ["sizeEncrypted"] = pkg.EncryptedSize,
             ["manifest"] = null,
@@ -355,7 +358,7 @@ public class IntuneUploader
         log("Upload committed.");
 
         if (opt.Intent == AssignIntent.None) return new UploadResult(appId, Describe(opt), []);
-        return await AssignAsync(appId, opt, p.App.IsMac, log, ct);
+        return await AssignAsync(appId, opt, p.App.UploadsAsMacApp, log, ct);
     }
 
     public static string Describe(UploadOptions o) => o.Intent == AssignIntent.None ? "not assigned"

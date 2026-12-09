@@ -563,5 +563,39 @@ static async Task MacScriptTest(string root, Action<bool, string> Check)
           && updated.Assignment == "assigned to group Ring 2; already assigned to group Pilot",
           $"script: update keeps the existing assignment and adds the new group ({updated.Assignment})");
     listener.Stop();
+    // The same script delivered as an app for Company Portal: a .pkg that runs it and leaves a receipt.
+    var ap = new Project { App = InstallerAnalyzer.Analyze(path), OutputRoot = Path.Combine(root, "scriptapp") };
+    ap.App.MacScriptAsApp = true;
+    Check(ap.App.IsScriptApp && ap.App.UploadsAsMacApp && !ap.App.IsShellScriptUpload && ap.App.MacScriptPackageId == "com.packpilot.script.set-timezone"
+          && PackageBuilder.Validate(ap.App).Count == 0, $"script app: defaults validate ({ap.App.MacScriptPackageId})");
+    ap.App.MacScriptPackageId = "bad id";
+    Check(PackageBuilder.Validate(ap.App).Any(e => e.Contains("package ID")), "script app: a bad package ID is refused");
+    ap.App.MacScriptPackageId = "com.contoso.script.tz"; ap.App.Version = "2.1"; ap.App.Publisher = "Contoso IT";
+    ap.FolderName = $"{ap.App.AppId}_{Util.SafeId(ap.App.Version)}";
+    Check(Throws(() => PackageBuilder.Build(ap)), "script app: build without the .pkg says to build on a Mac");
+    var staging = Path.Combine(root, "staging");
+    var pkgArgs = PackPilot.Core.Mac.MacScript.StagePackage(ap, staging, ap.ScriptPkgFile);
+    var post = File.ReadAllBytes(Path.Combine(staging, "scripts", "postinstall"));
+    Check(string.Join(' ', pkgArgs).Contains("--identifier com.contoso.script.tz --version 2.1 --install-location /Library/Application Support/PackPilot/Scripts")
+          && post[0] == (byte)'#' && !post.Contains((byte)'\r') && File.Exists(Path.Combine(staging, "root", "com.contoso.script.tz.txt"))
+          && (OperatingSystem.IsWindows() || File.GetUnixFileMode(Path.Combine(staging, "scripts", "postinstall")).HasFlag(UnixFileMode.UserExecute)),
+          "script app: pkgbuild staging (identifier, version, marker file, executable LF postinstall)");
+    Directory.CreateDirectory(ap.PackageDir);
+    File.WriteAllBytes(ap.ScriptPkgFile, System.Security.Cryptography.RandomNumberGenerator.GetBytes(5000));   // stands in for pkgbuild's output
+    PackageBuilder.Build(ap);
+    var apBody = IntuneUploader.BuildAppBody(ap);
+    Check(ap.Package!.Verified && IntuneUploader.ReadPackage(ap.PackageFile).UnencryptedSize == 5000 && File.Exists(ap.ScriptPkgFile),
+          "script app: the .pkg is encrypted for Intune and kept");
+    Check(apBody["@odata.type"]!.GetValue<string>() == "#microsoft.graph.macOSPkgApp" && apBody["fileName"]!.GetValue<string>() == "set-timezone.pkg"
+          && apBody["primaryBundleId"]!.GetValue<string>() == "com.contoso.script.tz" && apBody["includedApps"]![0]!["bundleVersion"]!.GetValue<string>() == "2.1"
+          && apBody["publisher"]!.GetValue<string>() == "Contoso IT" && apBody["minimumSupportedOperatingSystem"]!["v12_0"]!.GetValue<bool>(),
+          "script app: macOSPkgApp body detects the package receipt");
+    var apGuide = File.ReadAllText(Path.Combine(ap.DeployDir, "DEPLOYMENT.md"));
+    Check(apGuide.Contains("Available") && apGuide.Contains("pkgutil --forget com.contoso.script.tz") && apGuide.Contains("macOS app (PKG)")
+          && File.ReadAllText(ap.ReportPath).Contains("package receipt com.contoso.script.tz 2.1"), "script app: guide and report");
+    Check(IntuneUploader.AppType(ap.App) == "macOSPkgApp" && IntuneUploader.AppTypeLabel(ap.App) == "macOS app (PKG)", "script app: uploads as macOS app (PKG)");
+
     Check(Cloud.ById("Public").MacScopes.Last() == "https://graph.microsoft.com/DeviceManagementConfiguration.ReadWrite.All", "script: Mac sign-in asks for the configuration permission");
 }
+
+static bool Throws(Action a) { try { a(); return false; } catch { return true; } }

@@ -23,7 +23,7 @@ public class ScriptTest
         _log($"{(ok ? "ok  " : counts ? "FAIL" : "warn")}  {name}");
     }
 
-    public async Task<SandboxResult> RunAsync(CancellationToken ct)
+    public async Task<SandboxResult> RunAsync(bool forgetAfter, CancellationToken ct)
     {
         var a = _p.App;
         var runId = "mac-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
@@ -32,7 +32,13 @@ public class ScriptTest
         var macVersion = (await Shell.RunAsync("/usr/bin/sw_vers", new[] { "-productVersion" })).Output.Trim();
         var arch = RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "arm64" : "x86_64";
         var where = $"This Mac (macOS {macVersion}, {arch})";
+        // A script app's package holds the script as postinstall; check the same cleaned-up text.
         var script = _p.PackageFile;
+        if (a.IsScriptApp)
+        {
+            script = Path.Combine(outDir, "postinstall");
+            await File.WriteAllTextAsync(script, MacScript.Normalize(await File.ReadAllBytesAsync(a.SourcePath, ct)), ct);
+        }
         var text = await File.ReadAllTextAsync(script, ct);
         var shebang = MacScript.Shebang(text) ?? "";
         var started = DateTime.Now;
@@ -56,8 +62,10 @@ public class ScriptTest
             Step("Syntax check", r.Code == 0, r.Code == 0 ? $"{shell} -n found no syntax errors." : r.Output);
         }
 
-        // 3. Run it.
-        if (_steps.All(s => s.Ok))
+        // 3. Run it: install the package (script app), or run the script itself.
+        if (_steps.All(s => s.Ok) && a.IsScriptApp)
+            (code, output) = await InstallPackageAsync(forgetAfter, started, ct);
+        else if (_steps.All(s => s.Ok))
         {
             var dir = Directory.CreateTempSubdirectory("packpilot-script-").FullName;
             try
@@ -93,6 +101,11 @@ public class ScriptTest
         }
 
         await File.WriteAllTextAsync(Path.Combine(outDir, "output.log"), output, CancellationToken.None);
+        if (a.IsScriptApp && File.Exists(_p.ScriptPkgFile))
+        {
+            var files = await Shell.RunAsync("/usr/sbin/pkgutil", new[] { "--payload-files", _p.ScriptPkgFile });
+            await File.WriteAllTextAsync(Path.Combine(outDir, "payload.txt"), files.Output, CancellationToken.None);
+        }
         var result = new SandboxResult
         {
             RunId = runId,
@@ -109,5 +122,61 @@ public class ScriptTest
         };
         await File.WriteAllTextAsync(Path.Combine(outDir, "result.json"), JsonSerializer.Serialize(result, Project.JsonOpts), CancellationToken.None);
         return result;
+    }
+
+    /// <summary>Installs the script's .pkg as root, then checks the receipt Intune detects. Optionally forgets it again.</summary>
+    async Task<(int Code, string Output)> InstallPackageAsync(bool forgetAfter, DateTime started, CancellationToken ct)
+    {
+        var a = _p.App;
+        var pkg = _p.ScriptPkgFile;
+        var id = a.MacScriptPackageId;
+        int code;
+        string output;
+        try
+        {
+            _log($"Installing {Path.GetFileName(pkg)} (runs {a.SetupFileName} as root). Enter your password in the macOS prompt.");
+            // The script's output goes to /var/log/install.log; the lines from this install are added after installer's own.
+            var r = await Shell.RunAsAdminAsync(
+                $"mark=$(/usr/bin/wc -l < /var/log/install.log)\n" +
+                $"/usr/sbin/installer -pkg {Shell.Q(pkg)} -target / -verboseR\nrc=$?\n" +
+                "echo '--- /var/log/install.log (this install) ---'\n" +
+                "/usr/bin/tail -n +$((mark + 1)) /var/log/install.log | /usr/bin/grep -E 'postinstall|package_script_service|Install(er)?:' | /usr/bin/tail -n 300\n" +
+                "exit $rc", $"PackPilot wants to install {Path.GetFileName(pkg)} to test it.", ct, 1800);
+            (code, output) = (r.Code, r.Output);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            Step("Install", false, "Cancelled at the password prompt; nothing was installed.");
+            return (-1, "");
+        }
+        foreach (var l in output.Split('\n').TakeLast(40)) _log("  " + l);
+        var secs = (int)(DateTime.Now - started).TotalSeconds;
+        Step("Install (runs the script)", code == 0, code == 0
+            ? $"installer -pkg finished after {secs} s; the script exited with 0."
+            : $"installer -pkg failed (exit {code}) after {secs} s. A script that exits non-zero fails the install; its output is below and in /var/log/install.log.");
+        if (code != 0) return (code, output);
+
+        var info = await Shell.RunAsync("/usr/sbin/pkgutil", new[] { "--pkg-info", id });
+        var version = info.Output.Split('\n').FirstOrDefault(l => l.StartsWith("version:"))?["version:".Length..].Trim() ?? "";
+        Step("Detection (receipt)", info.Code == 0 && version == a.Version, info.Code != 0
+            ? $"No receipt {id} after the install, so Intune would report it as not installed."
+            : version == a.Version ? $"Receipt {id} version {version}: Intune reports the app installed."
+            : $"Receipt {id} has version {version}, expected {a.Version}.");
+
+        if (forgetAfter)
+        {
+            try
+            {
+                var marker = Path.Combine(MacScript.MarkerFolder, id + ".txt");
+                var r = await Shell.RunAsAdminAsync($"/usr/sbin/pkgutil --forget {Shell.Q(id)}\n/bin/rm -f {Shell.Q(marker)}",
+                    "PackPilot wants to remove the test's package receipt.", ct);
+                Step("Forget receipt after test", r.Code == 0, $"Forgot {id} and removed {marker}. The script's own changes stay.\n{r.Output}", counts: false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                Step("Forget receipt after test", false, "Cancelled at the password prompt; the receipt is still there.", counts: false);
+            }
+        }
+        return (code, output);
     }
 }

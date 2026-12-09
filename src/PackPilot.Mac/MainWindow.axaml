@@ -89,8 +89,28 @@
             <Border x:Name="ScriptCard" Classes="card" IsVisible="False">
               <StackPanel>
                 <TextBlock Classes="h" Text="Script settings" />
-                <TextBlock Classes="muted" Margin="0,4,0,0" TextWrapping="Wrap"
-                           Text="Intune runs the script at the Mac's next check-in and reports its exit code: 0 is success. There is no detection rule." />
+                <TextBlock Classes="label" Text="Deliver as" />
+                <ComboBox x:Name="DeliverBox" HorizontalAlignment="Stretch" SelectedIndex="0">
+                  <ComboBoxItem Content="Shell script (Devices &gt; Scripts; runs on assigned Macs)" />
+                  <ComboBoxItem Content="App for Company Portal (macOS app (PKG) that runs the script)" />
+                </ComboBox>
+                <StackPanel x:Name="ScriptAppPanel" IsVisible="False">
+                  <TextBlock Classes="muted" Margin="0,6,0,0" TextWrapping="Wrap"
+                             Text="PackPilot builds a .pkg that runs the script as root when it installs and leaves a package receipt. Intune checks the receipt to see it ran, so the app can be Available in Company Portal. It runs once per Mac; raise the version to roll out a changed script." />
+                  <Grid ColumnDefinitions="2*,12,*">
+                    <StackPanel Grid.Column="0">
+                      <TextBlock Classes="label" Text="Package ID (the receipt Intune detects)" />
+                      <TextBox x:Name="PackageIdBox" Watermark="com.contoso.script.name" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                      <TextBlock Classes="label" Text="Minimum macOS" />
+                      <TextBox x:Name="ScriptMinOsBox" />
+                    </StackPanel>
+                  </Grid>
+                </StackPanel>
+                <StackPanel x:Name="ShellScriptPanel">
+                <TextBlock Classes="muted" Margin="0,6,0,0" TextWrapping="Wrap"
+                           Text="Intune runs the script at the Mac's next check-in and reports its exit code: 0 is success. Shell scripts can't be offered in Company Portal." />
                 <Grid ColumnDefinitions="*,12,*">
                   <StackPanel Grid.Column="0">
                     <TextBlock Classes="label" Text="Run as" />
@@ -112,6 +132,7 @@
                 <TextBlock Classes="label" Text="Script frequency" />
                 <ComboBox x:Name="FrequencyBox" HorizontalAlignment="Stretch" />
                 <CheckBox x:Name="HideNotificationsBox" Content="Hide script notifications on devices" Margin="0,8,0,0" />
+                </StackPanel>
               </StackPanel>
             </Border>
 

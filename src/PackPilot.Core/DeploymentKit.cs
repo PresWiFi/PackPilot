@@ -24,10 +24,10 @@ public static class DeploymentKit
     {
         foreach (var f in new[] { "Detect.ps1", "Deploy-ToIntune.ps1" })
             if (File.Exists(Path.Combine(p.DeployDir, f))) File.Delete(Path.Combine(p.DeployDir, f));
-        bool script = p.App.IsMacScript;
-        Util.WriteText(Path.Combine(p.DeployDir, "DEPLOYMENT.md"), script ? ScriptGuide(p) : MacGuide(p));
+        var a = p.App;
+        Util.WriteText(Path.Combine(p.DeployDir, "DEPLOYMENT.md"), a.IsScriptApp ? ScriptAppGuide(p) : a.IsMacScript ? ScriptGuide(p) : MacGuide(p));
         File.WriteAllText(Path.Combine(p.DeployDir, "intune-app.json"),
-            JsonSerializer.Serialize(script ? ScriptSettings(p) : MacSettings(p), Project.JsonOpts));
+            JsonSerializer.Serialize(a.IsScriptApp ? ScriptAppSettings(p) : a.IsMacScript ? ScriptSettings(p) : MacSettings(p), Project.JsonOpts));
         WriteLogo(p);
     }
 
@@ -78,6 +78,78 @@ public static class DeploymentKit
             package = p.Package == null ? null : new { file = Path.Combine("Package", a.SetupFileName), sha256 = p.Package.PackageSha256 },
             source = new { file = a.SetupFileName, sha256 = a.SourceSha256, size = a.SourceSize },
         };
+    }
+
+    public static object ScriptAppSettings(Project p)
+    {
+        var a = p.App;
+        return new
+        {
+            appType = "macOS app (PKG)",
+            deliveredAs = "package that runs the script as its postinstall step",
+            appInformation = new { name = a.Name, description = a.Description, publisher = a.Publisher, appVersion = a.Version, file = Path.GetFileName(p.ScriptPkgFile) },
+            requirements = new { minimumMacOs = a.MacMinimumOs, graphFlag = Intune.IntuneUploader.MacOsFlag(a.MacMinimumOs) },
+            detection = new
+            {
+                ignoreAppVersion = a.MacIgnoreVersion,
+                includedApps = new[] { new { bundleId = a.MacScriptPackageId, bundleVersion = a.Version, receipt = true } },
+            },
+            script = new { file = a.SetupFileName, interpreter = a.MacScriptInterpreter, runsAs = "root (postinstall)" },
+            package = p.Package == null ? null : new { file = Path.GetFileName(p.PackageFile), sha256 = p.Package.PackageSha256 },
+            source = new { file = a.SetupFileName, sha256 = a.SourceSha256, size = a.SourceSize },
+        };
+    }
+
+    public static string ScriptAppGuide(Project p)
+    {
+        var a = p.App;
+        var pkg = Path.GetFileName(p.ScriptPkgFile);
+        var sb = new StringBuilder();
+        void L(string s = "") => sb.Append(s).Append('\n');
+        L($"# Deploy the script {a.Name} {a.Version} as a Company Portal app");
+        L();
+        L($"Prepared by PackPilot on {DateTime.Now:yyyy-MM-dd HH:mm}. Script: `{a.SetupFileName}` (SHA-256 `{a.SourceSha256}`).");
+        L();
+        L($"PackPilot wrapped the script in `Package/{pkg}`. Installing it runs the script as root (its postinstall step), puts a small");
+        L($"marker file in `{Mac.MacScript.MarkerFolder}` and leaves the package receipt `{a.MacScriptPackageId}`. Intune checks that receipt");
+        L("the way it checks an app's bundle ID, so the script shows as installed once it has run.");
+        L();
+        L("## Quickest: Upload to Intune from PackPilot");
+        L();
+        L("Click **Upload to Intune** and assign it as **Available** to put it in Company Portal.");
+        L();
+        L("## Intune admin center");
+        L();
+        L("Apps > macOS > Add > App type **macOS app (PKG)** > Select.");
+        L();
+        L($"1. **App package file**: `Package/{pkg}` (not the PackPilot .intunewin file).");
+        L("2. **App information**");
+        L($"   - Name: `{a.Name}`");
+        L($"   - Description: `{(a.Description.Length > 0 ? a.Description : a.Name)}`");
+        L($"   - Publisher: `{(a.Publisher.Length > 0 ? a.Publisher : "Unknown publisher")}`");
+        if (p.Logo != null) L($"   - Logo: `{Path.Combine("Deploy", "Logo.png")}`");
+        L($"3. **Requirements**: minimum operating system macOS {a.MacMinimumOs}");
+        L("4. **Detection rules**");
+        L($"   - Ignore app version: `{(a.MacIgnoreVersion ? "Yes" : "No")}`");
+        L($"   - Included apps: bundle ID `{a.MacScriptPackageId}`, version `{a.Version}`");
+        L("5. **Assignments**: **Available for enrolled devices** puts it in Company Portal. Required runs it on every targeted Mac.");
+        L();
+        L("## Things to know");
+        L();
+        L("- The script runs once per Mac. Once the receipt is there, Intune reports it installed, and Reinstall in Company Portal doesn't run it again.");
+        L("- To roll out a changed script, raise the version and upload again. Macs with the older receipt run the new one (with Ignore app version off).");
+        L($"- To run it again on one Mac, remove the receipt there: `sudo pkgutil --forget {a.MacScriptPackageId}`.");
+        L("- The script runs as root. Commands for the signed-in user need `launchctl asuser` or `sudo -u`.");
+        L();
+        L("## On a test Mac");
+        L();
+        L("```sh");
+        L($"pkgutil --pkg-info {a.MacScriptPackageId}   # expect version: {a.Version}");
+        L("grep postinstall /var/log/install.log | tail   # the script's output");
+        L("```");
+        L();
+        L("Intune agent logs: `/Library/Logs/Microsoft/Intune/` (IntuneMDMDaemon logs).");
+        return sb.ToString();
     }
 
     public static string ScriptGuide(Project p)

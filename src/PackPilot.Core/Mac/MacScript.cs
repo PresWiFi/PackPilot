@@ -93,6 +93,42 @@ public static class MacScript
         return w;
     }
 
+    /// <summary>com.packpilot.script.&lt;name&gt;, lower case, letters, digits and dashes.</summary>
+    public static string DefaultPackageId(string name)
+    {
+        var id = Regex.Replace((name ?? "").ToLowerInvariant(), "[^a-z0-9]+", "-").Trim('-');
+        return "com.packpilot.script." + (id.Length == 0 ? "script" : id);
+    }
+
+    public static bool ValidPackageId(string id) => Regex.IsMatch(id ?? "", @"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$");
+
+    /// <summary>The marker file the package installs, so admins can see which PackPilot scripts ran on a Mac.</summary>
+    public const string MarkerFolder = "/Library/Application Support/PackPilot/Scripts";
+
+    /// <summary>
+    /// The folders pkgbuild needs for a script delivered as an app: root/ holds a small marker file (an empty payload
+    /// would leave no receipt for Intune to detect), scripts/postinstall is the script itself. Returns the pkgbuild arguments.
+    /// </summary>
+    public static string[] StagePackage(Project p, string staging, string outputPkg)
+    {
+        var a = p.App;
+        var root = Path.Combine(staging, "root");
+        var scripts = Path.Combine(staging, "scripts");
+        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(scripts);
+        File.WriteAllText(Path.Combine(root, a.MacScriptPackageId + ".txt"),
+            $"{a.Name} {a.Version}\nInstalled by PackPilot: ran {a.SetupFileName} (SHA-256 {a.SourceSha256}) as its postinstall script.\n" +
+            $"Receipt: pkgutil --pkg-info {a.MacScriptPackageId}\n", new UTF8Encoding(false));
+        var post = Path.Combine(scripts, "postinstall");
+        File.WriteAllText(post, Normalize(File.ReadAllBytes(a.SourcePath)), new UTF8Encoding(false));
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(post, (UnixFileMode)Convert.ToInt32("755", 8));
+        return new[]
+        {
+            "--root", root, "--scripts", scripts, "--identifier", a.MacScriptPackageId, "--version", a.Version,
+            "--install-location", MarkerFolder, "--ownership", "recommended", outputPkg,
+        };
+    }
+
     public static void Analyze(AppDefinition app)
     {
         var bytes = File.ReadAllBytes(app.SourcePath);
@@ -106,6 +142,8 @@ public static class MacScript
         app.Signature = "not applicable (script)";
         app.Name = Path.GetFileNameWithoutExtension(app.SourcePath);
         app.Version = "1.0";
+        app.MacScriptPackageId = DefaultPackageId(app.Name);
+        app.MacMinimumOs = "12.0";
         app.Description = Describe(text);
         var warnings = Warnings(bytes);
         app.AnalyzerNotes = string.Join("\n", warnings.Select(x => "Check: " + x));
