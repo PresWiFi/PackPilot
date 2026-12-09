@@ -10,7 +10,7 @@ public static class DeploymentKit
     {
         var a = p.App;
         Directory.CreateDirectory(p.DeployDir);
-        if (a.IsMac) { WriteMac(p); return; }
+        if (a.IsMac || a.IsMacScript) { WriteMac(p); return; }
         Util.WritePs1(Path.Combine(p.DeployDir, "Detect.ps1"), Scripts.Detect(a));
         Util.WritePs1(Path.Combine(p.DeployDir, "Deploy-ToIntune.ps1"), DeployScript(p));
         Util.WriteText(Path.Combine(p.DeployDir, "DEPLOYMENT.md"), Guide(p));
@@ -24,8 +24,10 @@ public static class DeploymentKit
     {
         foreach (var f in new[] { "Detect.ps1", "Deploy-ToIntune.ps1" })
             if (File.Exists(Path.Combine(p.DeployDir, f))) File.Delete(Path.Combine(p.DeployDir, f));
-        Util.WriteText(Path.Combine(p.DeployDir, "DEPLOYMENT.md"), MacGuide(p));
-        File.WriteAllText(Path.Combine(p.DeployDir, "intune-app.json"), JsonSerializer.Serialize(MacSettings(p), Project.JsonOpts));
+        bool script = p.App.IsMacScript;
+        Util.WriteText(Path.Combine(p.DeployDir, "DEPLOYMENT.md"), script ? ScriptGuide(p) : MacGuide(p));
+        File.WriteAllText(Path.Combine(p.DeployDir, "intune-app.json"),
+            JsonSerializer.Serialize(script ? ScriptSettings(p) : MacSettings(p), Project.JsonOpts));
         WriteLogo(p);
     }
 
@@ -54,6 +56,73 @@ public static class DeploymentKit
             package = p.Package == null ? null : new { file = Path.GetFileName(p.PackageFile), sha256 = p.Package.PackageSha256 },
             source = new { file = a.SetupFileName, sha256 = a.SourceSha256, size = a.SourceSize },
         };
+    }
+
+    public static object ScriptSettings(Project p)
+    {
+        var a = p.App;
+        return new
+        {
+            type = "macOS shell script",
+            basics = new { name = a.Name, description = a.Description },
+            scriptSettings = new
+            {
+                file = a.SetupFileName,
+                interpreter = a.MacScriptInterpreter,
+                runAsSignedInUser = a.MacScriptRunAsUser,
+                hideNotifications = a.MacScriptHideNotifications,
+                frequency = Mac.MacScript.FrequencyLabel(a.MacScriptFrequency),
+                executionFrequency = a.MacScriptFrequency.Length > 0 ? a.MacScriptFrequency : "PT0S",
+                retries = a.MacScriptRetries,
+            },
+            package = p.Package == null ? null : new { file = Path.Combine("Package", a.SetupFileName), sha256 = p.Package.PackageSha256 },
+            source = new { file = a.SetupFileName, sha256 = a.SourceSha256, size = a.SourceSize },
+        };
+    }
+
+    public static string ScriptGuide(Project p)
+    {
+        var a = p.App;
+        var sb = new StringBuilder();
+        void L(string s = "") => sb.Append(s).Append('\n');
+        L($"# Deploy the script {a.Name} to Macs with Intune");
+        L();
+        L($"Prepared by PackPilot on {DateTime.Now:yyyy-MM-dd HH:mm}. Source: `{a.SetupFileName}` (SHA-256 `{a.SourceSha256}`).");
+        L();
+        L("## Quickest: Upload to Intune from PackPilot");
+        L();
+        L("Click **Upload to Intune**. PackPilot creates the script with the settings below and can assign it.");
+        L();
+        L("## Intune admin center");
+        L();
+        L("Devices > macOS > Scripts (or Devices > Scripts and remediations > Platform scripts) > Add > macOS.");
+        L();
+        L("1. **Basics**");
+        L($"   - Name: `{a.Name}`");
+        if (a.Description.Length > 0) L($"   - Description: `{a.Description}`");
+        L("2. **Script settings**");
+        L($"   - Upload script: `{Path.Combine("Package", a.SetupFileName)}` (the copy PackPilot wrote with LF line endings, not the original)");
+        L($"   - Run script as signed-in user: `{(a.MacScriptRunAsUser ? "Yes" : "No")}`");
+        L($"   - Hide script notifications on devices: `{(a.MacScriptHideNotifications ? "Yes" : "No")}`");
+        L($"   - Script frequency: `{Mac.MacScript.FrequencyLabel(a.MacScriptFrequency)}`");
+        L($"   - Max number of times to retry if script fails: `{(a.MacScriptRetries == 0 ? "Not configured" : a.MacScriptRetries.ToString())}`");
+        L("3. **Assignments**: assign to a small pilot group of Macs first.");
+        L();
+        var warnings = Mac.MacScript.Warnings(File.Exists(a.SourcePath) ? File.ReadAllBytes(a.SourcePath) : Array.Empty<byte>());
+        L("## What PackPilot checked");
+        L();
+        L($"- Interpreter: `#!{a.MacScriptInterpreter}`");
+        foreach (var w in warnings) L($"- **Check:** {w}");
+        L();
+        L("## On a test Mac");
+        L();
+        L("Intune installs its management agent on the Mac the first time a script is assigned, then runs the script at the next check-in.");
+        L("Its result shows in the admin center on the script's **Device status** page.");
+        L();
+        L(a.MacScriptRunAsUser
+            ? "Agent log for scripts that run as the signed-in user: `~/Library/Logs/Microsoft/Intune/IntuneMDMAgent*.log`."
+            : "Agent log for scripts that run as root: `/Library/Logs/Microsoft/Intune/IntuneMDMDaemon*.log`.");
+        return sb.ToString();
     }
 
     public static string MacGuide(Project p)

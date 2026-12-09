@@ -3,7 +3,7 @@ using PackPilot.Core.Mac;
 
 namespace PackPilot.Core;
 
-public enum InstallerKind { Msi, Exe, PowerShell, MacPkg, MacDmg }
+public enum InstallerKind { Msi, Exe, PowerShell, MacPkg, MacDmg, MacScript }
 
 public enum DetectionMethod
 {
@@ -73,6 +73,21 @@ public class AppDefinition
 
     [JsonIgnore] public bool IsMac => Kind is InstallerKind.MacPkg or InstallerKind.MacDmg;
 
+    // macOS shell script (Intune Devices > Scripts > macOS)
+    /// <summary>The #! line without the #!.</summary>
+    public string MacScriptInterpreter { get; set; } = "";
+    /// <summary>Run as the signed-in user instead of root.</summary>
+    public bool MacScriptRunAsUser { get; set; }
+    public bool MacScriptHideNotifications { get; set; }
+    /// <summary>ISO 8601 duration such as PT1H; "" = not configured (runs once).</summary>
+    public string MacScriptFrequency { get; set; } = "";
+    /// <summary>Retries if the script fails, 0 to 3.</summary>
+    public int MacScriptRetries { get; set; }
+
+    [JsonIgnore] public bool IsMacScript => Kind == InstallerKind.MacScript;
+    /// <summary>Anything PackPilot for Mac handles: a .pkg, .dmg or shell script.</summary>
+    [JsonIgnore] public bool ForMac => IsMac || IsMacScript;
+
     // Sandbox options
     public bool SandboxNoNetwork { get; set; }
     public bool SandboxSkipUninstall { get; set; }
@@ -102,6 +117,7 @@ public class AppDefinition
         InstallerKind.Exe => $"\"{SetupInPackage}\" {InstallArgs}".Trim(),
         InstallerKind.MacPkg => $"installer -pkg \"{SetupFileName}\" -target /",
         InstallerKind.MacDmg => "Intune copies the .app bundles in the disk image to /Applications",
+        InstallerKind.MacScript => $"Intune runs {SetupFileName} as {(MacScriptRunAsUser ? "the signed-in user" : "root")}",
         _ => $"powershell.exe -ExecutionPolicy Bypass -NoProfile -File \".\\{SetupInPackage}\" {InstallArgs}".Trim(),
     };
 
@@ -117,7 +133,8 @@ public class AppDefinition
         }
     }
 
-    public string DetectionSummary => IsMac
+    public string DetectionSummary => IsMacScript ? "none: Intune reports the script's exit code"
+        : IsMac
         ? "bundle " + string.Join(", ", MacApps.Select(b => MacIgnoreVersion || b.Version.Length == 0 ? b.Id : $"{b.Id} {b.Version}"))
         : Detection switch
     {

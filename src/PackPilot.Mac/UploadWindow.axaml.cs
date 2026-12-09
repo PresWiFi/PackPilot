@@ -5,6 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using PackPilot.Core;
 using PackPilot.Core.Intune;
+using PackPilot.Core.Mac;
 
 namespace PackPilot.Mac;
 
@@ -35,10 +36,24 @@ public partial class UploadWindow : Window
         ClientIdBox.Text = Settings.Get("IntuneClientId") is { Length: > 0 } c ? c : Cloud.DefaultClientId;
 
         var a = p.App;
-        Heading.Text = $"Upload {a.Name} {a.Version} to Intune";
-        AppSummary.Text = $"{IntuneUploader.AppTypeLabel(a)} · {a.SetupFileName} ({Util.FormatSize(a.SourceSize)}) · detection: {a.DetectionSummary} · logo: {(p.Logo != null ? "yes" : "none")}";
+        Heading.Text = a.IsMacScript ? $"Upload {a.Name} to Intune" : $"Upload {a.Name} {a.Version} to Intune";
+        AppSummary.Text = a.IsMacScript
+            ? $"macOS shell script · {a.SetupFileName} ({Util.FormatSize(a.SourceSize)}) · runs as {(a.MacScriptRunAsUser ? "signed-in user" : "root")} · {MacScript.FrequencyLabel(a.MacScriptFrequency).ToLowerInvariant()}"
+            : $"{IntuneUploader.AppTypeLabel(a)} · {a.SetupFileName} ({Util.FormatSize(a.SourceSize)}) · detection: {a.DetectionSummary} · logo: {(p.Logo != null ? "yes" : "none")}";
+        if (a.IsMacScript)
+        {
+            AppHeading.Text = "2  Script";
+            CreateNewRadio.Content = "Create a new script";
+            UpdateRadio.Content = "Update an existing script";
+            // Scripts have no intent: assigned means it runs on those Macs.
+            IntentLabel.Text = "Assign";
+            IntentBox.Items.Clear();
+            IntentBox.Items.Add(new ComboBoxItem { Tag = "None", Content = "Don't assign" });
+            IntentBox.Items.Add(new ComboBoxItem { Tag = "Required", Content = "Assign (runs on the targeted Macs)" });
+            IntentBox.SelectedIndex = 0;
+        }
         var t = p.LastTest;
-        string? warn = t == null || t.PackageSha256 != p.Package?.PackageSha256 ? "This build has not been tested on a Mac."
+        string? warn = t == null || t.PackageSha256 != p.Package?.PackageSha256 ? $"This {(a.IsMacScript ? "script" : "build")} has not been tested on a Mac."
             : t.Verdict != "PASS" ? $"The last test of this build was {t.Verdict}." : null;
         if (warn != null) { Warning.Text = warn + " You can still upload it; assign it to a pilot group first."; Warning.IsVisible = true; }
         Closing += OnClosing;
@@ -77,7 +92,7 @@ public partial class UploadWindow : Window
         try
         {
             if (_session != null) await _session.SignOutAsync();
-            var session = new GraphSession(cloud, TenantBox.Text, ClientIdBox.Text);
+            var session = new GraphSession(cloud, TenantBox.Text, ClientIdBox.Text, cloud.MacScopes);
             Log($"Signing in to {cloud.Name}{(string.IsNullOrWhiteSpace(TenantBox.Text) ? "" : $" ({TenantBox.Text.Trim()})")}. Finish in your browser.");
             await session.SignInAsync(_cts.Token);
             Settings.Set("IntuneCloud", cloud.Id);
@@ -120,9 +135,12 @@ public partial class UploadWindow : Window
         UpdateRadio.IsEnabled = false;
         CreateNewRadio.IsChecked = true;
         var label = IntuneUploader.AppTypeLabel(_p.App);
+        bool script = _p.App.IsMacScript;
         try
         {
-            var apps = await _uploader!.FindAppsAsync(_p.App.Name, CancellationToken.None, "#microsoft.graph." + IntuneUploader.AppType(_p.App));
+            var apps = script
+                ? await _uploader!.FindScriptsAsync(_p.App.Name, CancellationToken.None)
+                : await _uploader!.FindAppsAsync(_p.App.Name, CancellationToken.None, "#microsoft.graph." + IntuneUploader.AppType(_p.App));
             // The app this project uploaded last time comes first.
             var mine = _p.Uploads.LastOrDefault(u => u.Tenant == _session!.TenantId)?.AppId;
             var items = apps.OrderByDescending(a => a.Id == mine).ThenByDescending(a => a.LastModified)
@@ -134,9 +152,10 @@ public partial class UploadWindow : Window
                 UpdateRadio.IsEnabled = true;
                 ExistingBox.SelectedIndex = 0;
                 UpdateRadio.IsChecked = true;
-                ExistingHint.Text = $"{items.Count} {label} app{(items.Count == 1 ? "" : "s")} named \"{_p.App.Name}\" already in this tenant. Updating keeps its assignments and replaces its file and settings.";
+                var noun = script ? $"{label}{(items.Count == 1 ? "" : "s")}" : $"{label} app{(items.Count == 1 ? "" : "s")}";
+                ExistingHint.Text = $"{items.Count} {noun} named \"{_p.App.Name}\" already in this tenant. Updating keeps its assignments and replaces its {(script ? "script" : "file")} and settings.";
             }
-            else ExistingHint.Text = $"No {label} app named \"{_p.App.Name}\" in this tenant yet.";
+            else ExistingHint.Text = $"No {label}{(script ? "" : " app")} named \"{_p.App.Name}\" in this tenant yet.";
         }
         catch (Exception ex) { ExistingHint.Text = "Could not check for existing apps: " + ex.Message; }
     }
@@ -206,10 +225,12 @@ public partial class UploadWindow : Window
             await Dialogs.Show(this, "Assignment", "Search for groups and add them to the selected list, or choose \"Don't assign\".");
             return;
         }
-        if (o.Intent == AssignIntent.Required && o.Target != AssignTarget.Group &&
-            await Dialogs.Show(this, "Broad assignment",
-                $"Make this app required for {(o.Target == AssignTarget.AllDevices ? "ALL devices" : "ALL users")}? It installs everywhere without asking.",
-                "Make it required", "Cancel") != "Make it required")
+        var everyone = o.Target == AssignTarget.AllDevices ? "ALL devices" : "ALL users";
+        if (o.Intent == AssignIntent.Required && o.Target != AssignTarget.Group && (_p.App.IsMacScript
+                ? await Dialogs.Show(this, "Broad assignment", $"Run this script on the Macs of {everyone}?", "Assign it", "Cancel") != "Assign it"
+                : await Dialogs.Show(this, "Broad assignment",
+                    $"Make this app required for {everyone}? It installs everywhere without asking.",
+                    "Make it required", "Cancel") != "Make it required"))
             return;
 
         _cts = new CancellationTokenSource();
@@ -223,7 +244,7 @@ public partial class UploadWindow : Window
                 _cts.Token);
             var appId = result.AppId;
             Progress.Value = 1;
-            _portalUrl = _session.Cloud.AppPortalUrl(appId);
+            _portalUrl = _p.App.IsMacScript ? _session.Cloud.ScriptPortalUrl() : _session.Cloud.AppPortalUrl(appId);
             _p.Uploads.Add(new UploadRecord
             {
                 At = DateTime.Now, Cloud = _session.Cloud.Name, Tenant = _session.TenantId ?? _session.Tenant, User = _session.UserName ?? "",
@@ -231,17 +252,17 @@ public partial class UploadWindow : Window
                 PortalUrl = _portalUrl, PackageSha256 = _p.Package?.PackageSha256 ?? "",
             });
             _p.Note($"Uploaded to Intune ({_session.Cloud.Name}, tenant {_session.TenantId}, as {_session.UserName}): " +
-                    $"{(o.ExistingAppId != null ? "updated" : "created")} app {appId}; {result.Assignment}.");
+                    $"{(o.ExistingAppId != null ? "updated" : "created")} {(_p.App.IsMacScript ? "script" : "app")} {appId}; {result.Assignment}.");
             PackageBuilder.Finish(_p);
-            Log("Done. Intune can take a few minutes to show the new content as available.");
+            Log(_p.App.IsMacScript ? "Done. Macs pick up the script at their next Intune check-in." : "Done. Intune can take a few minutes to show the new content as available.");
             if (_portalUrl != null) OpenPortalButton.IsVisible = true;
             UploadButton.Content = "Upload again";
             await LoadExistingAsync();
             if (result.AssignFailures.Count > 0)
                 await Dialogs.Show(this, "Assignment incomplete",
-                    $"The app was uploaded, but it could not be assigned to: {string.Join(", ", result.AssignFailures)}. See the log for details; assign those in the Intune admin center.");
+                    $"It was uploaded, but it could not be assigned to: {string.Join(", ", result.AssignFailures)}. See the log for details; assign those in the Intune admin center.");
         }
-        catch (OperationCanceledException) { Log("Upload cancelled. If the app was already created, it stays in Intune without content; delete it or upload again to it."); }
+        catch (OperationCanceledException) { Log("Upload cancelled. If it was already created, it stays in Intune without content; delete it or upload again to it."); }
         catch (Exception ex)
         {
             Log("Upload failed: " + ex.Message);

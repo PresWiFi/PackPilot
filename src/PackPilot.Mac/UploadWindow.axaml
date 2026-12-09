@@ -38,7 +38,7 @@
               <StackPanel>
                 <TextBlock Classes="label" Text="Client ID" />
                 <TextBox x:Name="ClientIdBox" FontFamily="Menlo, monospace" />
-                <TextBlock Classes="muted" Text="Default: Microsoft Graph Command Line Tools (the app Connect-MgGraph uses). An admin has to consent once to DeviceManagementApps.ReadWrite.All and Group.Read.All. To use your own app registration instead, give it those delegated permissions, turn on 'Allow public client flows', and add the redirect URI http://localhost (Mobile and desktop applications)." />
+                <TextBlock Classes="muted" Text="Default: Microsoft Graph Command Line Tools (the app Connect-MgGraph uses). An admin has to consent once to DeviceManagementApps.ReadWrite.All, Group.Read.All and DeviceManagementConfiguration.ReadWrite.All (for shell scripts). To use your own app registration instead, give it those delegated permissions, turn on 'Allow public client flows', and add the redirect URI http://localhost (Mobile and desktop applications)." />
               </StackPanel>
             </Expander>
             <DockPanel Margin="0,12,0,0">
@@ -50,7 +50,7 @@
 
         <Border Classes="card" x:Name="AppCard" IsEnabled="False">
           <StackPanel>
-            <TextBlock Classes="h" Text="2  App" />
+            <TextBlock x:Name="AppHeading" Classes="h" Text="2  App" />
             <TextBlock x:Name="AppSummary" Classes="muted" />
             <RadioButton x:Name="CreateNewRadio" GroupName="mode" Content="Create a new app" IsChecked="True" Margin="0,8,0,0" />
             <RadioButton x:Name="UpdateRadio" GroupName="mode" Content="Update an existing app" IsEnabled="False" />
@@ -64,7 +64,7 @@
             <TextBlock Classes="h" Text="3  Assignment (optional)" />
             <Grid ColumnDefinitions="*,12,*">
               <StackPanel Grid.Column="0">
-                <TextBlock Classes="label" Text="Intent" />
+                <TextBlock x:Name="IntentLabel" Classes="label" Text="Intent" />
                 <ComboBox x:Name="IntentBox" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnAssignChanged">
                   <ComboBoxItem Tag="None" Content="Don't assign" />
                   <ComboBoxItem Tag="Required" Content="Required (installs automatically)" />
@@ -98,7 +98,7 @@
                 <ListBox Grid.Row="1" Grid.Column="2" x:Name="SelectedGroupList" SelectionMode="Multiple" ItemTemplate="{StaticResource GroupTemplate}" DoubleTapped="OnRemoveGroups" />
               </Grid>
             </StackPanel>
-            <TextBlock Classes="muted" Margin="0,6,0,0" Text="Tip: assign to a small pilot group first." />
+            <TextBlock Classes="muted" Margin="0,6,0,0" Text="Tip: assign to a small pilot group first." TextWrapping="Wrap" />
           </StackPanel>
         </Border>
 

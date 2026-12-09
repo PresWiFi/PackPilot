@@ -41,7 +41,8 @@ public class Project
     [JsonIgnore] public string DeployDir => Path.Combine(Folder, "Deploy");
     [JsonIgnore] public string SandboxDir => Path.Combine(Folder, "SandboxTest");
     [JsonIgnore] public string ReportPath => Path.Combine(Folder, "Report.html");
-    [JsonIgnore] public string PackageFile => Path.Combine(PackageDir, $"{App.AppId}.intunewin");
+    /// <summary>The .intunewin, or for a macOS shell script the cleaned-up copy of the script that gets uploaded.</summary>
+    [JsonIgnore] public string PackageFile => App.IsMacScript ? Path.Combine(PackageDir, App.SetupFileName) : Path.Combine(PackageDir, $"{App.AppId}.intunewin");
     [JsonIgnore] public SandboxResult? LastTest => Tests.LastOrDefault();
 
     /// <summary>True when settings changed since the package was built, so the package is out of date.</summary>

@@ -34,6 +34,7 @@ public static class InstallerAnalyzer
             SourceSha256 = Util.Sha256File(path),
         };
         if (ext is ".pkg" or ".mpkg" or ".dmg") { AnalyzeMac(app); return app; }
+        if (Mac.MacScript.IsScript(path)) { Mac.MacScript.Analyze(app); return app; }
         app.Signature = ReadSignature(path);
 
         switch (ext)

@@ -45,14 +45,15 @@ public static class Report
         Card("Source", $"{H(a.SetupFileName)}<br><span class=\"muted\">{Util.FormatSize(a.SourceSize)} &middot; {H(a.Signature)}</span>");
         Card("Package", p.Package == null ? "<span class=\"muted\">Not built</span>"
             : $"{H(Path.GetFileName(p.PackageFile))}<br><span class=\"muted\">{Util.FormatSize(p.Package.PackageSize)} &middot; {(p.Package.Verified ? "verified" : "NOT verified")}{(p.PackageStale ? " &middot; <b>settings changed since build</b>" : "")}</span>");
-        Card(a.IsMac ? "Mac test" : "Sandbox test", t == null ? "<span class=\"muted\">Not run</span>"
-            : a.IsMac ? $"{H(t.Verdict)}<br><span class=\"muted\">{H(t.RunAt)} &middot; {H(t.Where)}</span>"
+        Card(a.ForMac ? "Mac test" : "Sandbox test", t == null ? "<span class=\"muted\">Not run</span>"
+            : a.ForMac ? $"{H(t.Verdict)}<br><span class=\"muted\">{H(t.RunAt)} &middot; {H(t.Where)}</span>"
             : $"{H(t.Verdict)}<br><span class=\"muted\">{H(t.RunAt)} &middot; install exit {t.InstallExitCode} in {t.InstallSeconds}s</span>");
         A("</section>");
         void Card(string title, string body) => A($"<div class=\"card\"><h3>{title}</h3><p>{body}</p></div>");
 
         // Intune settings
-        if (a.IsMac) MacSettings();
+        if (a.IsMacScript) ScriptSettings();
+        else if (a.IsMac) MacSettings();
         else
         {
         A("<section><h2>Intune settings</h2><table>");
@@ -95,17 +96,39 @@ public static class Report
             A($"<p class=\"muted\">Admin center steps: <code>Deploy\\DEPLOYMENT.md</code>.</p>");
             A("</section>");
         }
+        void ScriptSettings()
+        {
+            A("<section><h2>Intune settings</h2><table>");
+            Row("Type", "macOS shell script");
+            Row("Name", a.Name); Row("Description", a.Description);
+            Row("Script file", Path.Combine("Package", a.SetupFileName));
+            Row("Interpreter", "#!" + a.MacScriptInterpreter);
+            Row("Run script as signed-in user", a.MacScriptRunAsUser ? "Yes" : "No (runs as root)");
+            Row("Hide script notifications", a.MacScriptHideNotifications ? "Yes" : "No");
+            Row("Script frequency", Mac.MacScript.FrequencyLabel(a.MacScriptFrequency));
+            Row("Max retries", a.MacScriptRetries == 0 ? "Not configured" : a.MacScriptRetries.ToString());
+            A("</table>");
+            var warnings = File.Exists(a.SourcePath) ? Mac.MacScript.Warnings(File.ReadAllBytes(a.SourcePath)) : new List<string>();
+            if (warnings.Count > 0)
+            {
+                A("<h3>What PackPilot checked in the script</h3><ul>");
+                foreach (var w in warnings) A($"<li><b>Check:</b> {H(w)}</li>");
+                A("</ul>");
+            }
+            A($"<p class=\"muted\">Admin center steps: <code>Deploy/DEPLOYMENT.md</code>.</p>");
+            A("</section>");
+        }
         void Row(string k, string v, bool copy = false) =>
             A($"<tr><th>{H(k)}</th><td><span class=\"{(copy ? "mono" : "")}\">{H(v)}</span>{(copy ? $" <button class=\"copy\" data-copy=\"{H(v)}\">Copy</button>" : "")}</td></tr>");
 
         // Sandbox
-        A(a.IsMac ? "<section><h2>Mac test</h2>" : "<section><h2>Windows Sandbox test</h2>");
+        A(a.ForMac ? "<section><h2>Mac test</h2>" : "<section><h2>Windows Sandbox test</h2>");
         if (t == null)
         {
-            A(a.IsMac ? "<p class=\"muted\">Not run yet. In PackPilot, click <b>Test on this Mac</b>.</p>"
+            A(a.ForMac ? "<p class=\"muted\">Not run yet. In PackPilot, click <b>Test on this Mac</b>.</p>"
                       : "<p class=\"muted\">Not run yet. In PackPilot, click <b>Test in Sandbox</b>.</p>");
         }
-        else if (a.IsMac)
+        else if (a.ForMac)
         {
             A($"<p>Run <code>{H(t.RunId)}</code> at {H(t.RunAt)} on {H(t.Where)}. Results and logs: <code>{H(t.ResultsFolder)}</code></p>");
             A("<table class=\"steps\"><tr><th>Step</th><th>Result</th><th>Detail</th></tr>");
@@ -113,7 +136,7 @@ public static class Report
                 A($"<tr><td>{H(s.Step)}</td><td><span class=\"pill {(s.Ok ? "pass" : s.Warning ? "warn" : "fail")}\">{(s.Ok ? "PASS" : s.Warning ? "WARN" : "FAIL")}</span></td><td>{H(s.Detail)}</td></tr>");
             A("</table>");
             if (!string.IsNullOrWhiteSpace(t.InstallOutput))
-                A($"<h3>Install output</h3><div class=\"code\"><pre>{H(t.InstallOutput.Trim())}</pre></div>");
+                A($"<h3>{(a.IsMacScript ? "Script output" : "Install output")}</h3><div class=\"code\"><pre>{H(t.InstallOutput.Trim())}</pre></div>");
         }
         else
         {
