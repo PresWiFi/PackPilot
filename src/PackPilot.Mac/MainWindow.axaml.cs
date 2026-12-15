@@ -34,6 +34,10 @@ public partial class MainWindow : Window
         HideNotificationsBox.IsCheckedChanged += (_, _) => OnFormChanged();
         DeliverBox.SelectionChanged += (_, _) => { OnFormChanged(); if (!_loading && _project != null) LoadForm(); };
         PackageIdBox.TextChanged += (_, _) => OnFormChanged();
+        foreach (var tb in new[] { InstallArgsBox, DisplayNameBox, DetectFileBox, DetectMinVersionBox, UninstallFileBox, UninstallArgsBox, ProductCodeBox, SilentArgsBox })
+            tb.TextChanged += (_, _) => OnFormChanged();
+        IncludeFolderBox.IsCheckedChanged += (_, _) => OnFormChanged();
+        WinDetectionBox.SelectionChanged += (_, _) => { UpdateWinDetectionPanels(); OnFormChanged(); };
         ScriptMinOsBox.TextChanged += (_, _) => OnFormChanged();
         AddHandler(DragDrop.DragOverEvent, (_, e) => e.DragEffects = e.Data.Contains(DataFormats.Files) ? DragDropEffects.Copy : DragDropEffects.None);
         AddHandler(DragDrop.DropEvent, async (_, e) =>
@@ -78,10 +82,10 @@ public partial class MainWindow : Window
     {
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "Choose a .pkg, .dmg or shell script",
+            Title = "Choose an installer or script",
             FileTypeFilter = new[]
             {
-                new FilePickerFileType("Installers and scripts") { Patterns = new[] { "*.pkg", "*.mpkg", "*.dmg" }.Concat(MacScript.Extensions.Select(e => "*" + e)).ToArray() },
+                new FilePickerFileType("Installers and scripts") { Patterns = new[] { "*.pkg", "*.mpkg", "*.dmg", "*.exe", "*.msi", "*.ps1" }.Concat(MacScript.Extensions.Select(e => "*" + e)).ToArray() },
             },
         });
         if (files.FirstOrDefault()?.TryGetLocalPath() is { } path) await ImportAsync(path);
@@ -93,9 +97,10 @@ public partial class MainWindow : Window
     {
         if (_busy) return;
         var ext = Path.GetExtension(path).ToLowerInvariant();
-        if (ext is not (".pkg" or ".mpkg" or ".dmg") && !MacScript.IsScript(path))
+        bool windows = ext is ".exe" or ".msi" or ".ps1";
+        if (!windows && ext is not (".pkg" or ".mpkg" or ".dmg") && !MacScript.IsScript(path))
         {
-            await Dialogs.Show(this, "PackPilot", "PackPilot for Mac takes .pkg and .dmg files and shell scripts (.sh, .zsh, .bash, .command). For .exe, .msi and .ps1 use PackPilot for Windows.");
+            await Dialogs.Show(this, "PackPilot", "PackPilot takes .pkg and .dmg files and shell scripts (.sh, .zsh, .bash, .command) for Mac, and .exe, .msi and .ps1 files for Windows.");
             return;
         }
         _cts = new CancellationTokenSource();
@@ -131,6 +136,7 @@ public partial class MainWindow : Window
                 app.AnalyzerNotes = $"Converted from {Path.GetFileName(convertedFrom)} with Convert-DmgToIntunePkg.sh: an unsigned component package that installs the app to /Applications; the app keeps its own code signature. " + app.AnalyzerNotes;
             }
             if (logo == null && !app.IsMacScript && app.MacApps.FirstOrDefault()?.Path is { } appPath && Directory.Exists(appPath)) logo = await MacIcon.FromAppAsync(appPath);
+            if (windows) logo = await MacIcon.FromWindowsInstallerAsync(app);
 
             _project = new Project { App = app, OutputRoot = OutputRoot, Logo = logo };
             _project.Logged = Log;
@@ -138,9 +144,11 @@ public partial class MainWindow : Window
             if (convertedFrom != null) _project.Note($"Converted it to {source}.");
             _project.Note($"Identified it as {app.EngineLabel} (confidence {app.Confidence}).");
             if (!app.IsMacScript) _project.Note($"Signature: {app.Signature}.");
+            if (!string.IsNullOrEmpty(app.ProductCode)) _project.Note($"MSI product code {app.ProductCode}, version {app.Version}.");
             if (app.MacApps.Count > 0) _project.Note("Bundles for detection: " + string.Join(", ", app.MacApps.Select(b => $"{b.Id} {b.Version}")) + ".");
             if (app.Mac != null) foreach (var w in app.Mac.Warnings) _project.Note("Check: " + w);
             if (app.IsMacScript) foreach (var w in MacScript.Warnings(File.ReadAllBytes(source))) _project.Note("Check: " + w);
+            else if (windows) Log("Windows app: check the install arguments and detection. A Mac can't run Windows Sandbox, so test it with PackPilot for Windows or on a pilot group.");
             else if (app.MacApps.Count == 0) Log("No app bundle found: enter the bundle ID and version under Detection before you build.");
             LoadForm();
         }
@@ -210,7 +218,6 @@ public partial class MainWindow : Window
         try
         {
             var p = Project.Load(path);
-            if (!p.App.ForMac) { await Dialogs.Show(this, "PackPilot", "That is a Windows app project. Open it in PackPilot for Windows."); return; }
             p.Logged = Log;
             _project = p;
             LoadForm();
@@ -236,8 +243,12 @@ public partial class MainWindow : Window
             MinOsBox.Text = a.MacMinimumOs;
             IgnoreVersionBox.IsChecked = a.MacIgnoreVersion;
             bool script = a.IsMacScript, shellScript = a.IsShellScriptUpload;
+            bool win = !a.ForMac;
             ScriptCard.IsVisible = script;
-            DetectionCard.IsVisible = !script;
+            DetectionCard.IsVisible = !script && !win;
+            WindowsCard.IsVisible = win;
+            if (win) LoadWindowsFields(a);
+            TestButton.Content = win ? "2   Test (needs Windows)" : "2   Test on this Mac";
             PublisherPanel.IsVisible = LogoPanel.IsVisible = !shellScript;
             DeliverBox.SelectedIndex = a.MacScriptAsApp ? 1 : 0;
             ScriptAppPanel.IsVisible = a.IsScriptApp;
@@ -252,9 +263,11 @@ public partial class MainWindow : Window
             RetriesBox.SelectedIndex = Math.Clamp(a.MacScriptRetries, 0, 3);
             FrequencyBox.SelectedIndex = Math.Max(0, Array.FindIndex(MacScript.Frequencies, f => f.Iso == a.MacScriptFrequency));
             HideNotificationsBox.IsChecked = a.MacScriptHideNotifications;
-            RemoveAfterBox.IsVisible = !shellScript;
+            RemoveAfterBox.IsVisible = !shellScript && !win;
             RemoveAfterBox.Content = a.IsScriptApp ? "Forget the receipt after the test" : "Remove the app after the test";
-            TestHint.Text = a.IsScriptApp
+            TestHint.Text = win
+                ? "Windows apps are tested in Windows Sandbox, which a Mac can't run. Import the same installer in PackPilot for Windows to test it, or assign the upload to a pilot group first."
+                : a.IsScriptApp
                 ? "Installs the .pkg here as Intune would (asks for your password), which runs the script, then checks the receipt Intune detects. The script's changes stay."
                 : script
                 ? "Runs the script here as Intune would (as root asks for your password) and checks that it exits with 0. It makes its real changes to this Mac."
@@ -265,7 +278,13 @@ public partial class MainWindow : Window
             if (_project.FolderName != null) OutputBox.Text = _project.OutputRoot;
             OutputBox.IsEnabled = OutputButton.IsEnabled = _project.FolderName == null;
             var m = a.Mac;
-            FoundText.Text = script ? string.Join("\n", new[]
+            FoundText.Text = win ? string.Join("\n", new[]
+            {
+                $"{a.EngineLabel} (confidence {a.Confidence}) · {Util.FormatSize(a.SourceSize)}",
+                $"Signature: {a.Signature}",
+                $"Architecture: {a.Architecture}. {a.ArchitectureNote}",
+                a.AnalyzerNotes.Length > 0 ? a.AnalyzerNotes : null,
+            }.Where(x => x != null)) : script ? string.Join("\n", new[]
             {
                 $"{a.EngineLabel} · {Util.FormatSize(a.SourceSize)}",
                 a.MacScriptInterpreter.Length > 0 ? $"Interpreter: #!{a.MacScriptInterpreter}" : null,
@@ -318,6 +337,15 @@ public partial class MainWindow : Window
         a.MacMinimumOs = MinOsBox.Text?.Trim() ?? "";
         a.MacIgnoreVersion = IgnoreVersionBox.IsChecked == true;
         a.MacApps = ReadRows();
+        if (!a.ForMac)
+        {
+            a.InstallArgs = InstallArgsBox.Text?.Trim() ?? "";
+            a.IncludeSourceFolder = IncludeFolderBox.IsChecked == true;
+            if (WinDetectionBox.SelectedItem is ComboBoxItem { Tag: string tag }) a.Detection = Enum.Parse<DetectionMethod>(tag);
+            a.DisplayNamePattern = DisplayNameBox.Text?.Trim() ?? ""; a.DetectFilePath = DetectFileBox.Text?.Trim() ?? ""; a.DetectMinVersion = DetectMinVersionBox.Text?.Trim() ?? "";
+            a.UninstallFile = UninstallFileBox.Text?.Trim() ?? ""; a.UninstallArgs = UninstallArgsBox.Text?.Trim() ?? "";
+            a.ProductCode = ProductCodeBox.Text?.Trim() ?? ""; a.UninstallSilentArgs = SilentArgsBox.Text?.Trim() ?? "";
+        }
         if (a.IsMacScript)
         {
             a.MacScriptAsApp = DeliverBox.SelectedIndex == 1;
@@ -329,6 +357,27 @@ public partial class MainWindow : Window
             a.MacScriptHideNotifications = HideNotificationsBox.IsChecked == true;
         }
         if (_project.FolderName == null) _project.OutputRoot = OutputRoot;
+    }
+
+    void LoadWindowsFields(AppDefinition a)
+    {
+        InstallArgsBox.Text = a.InstallArgs;
+        InstallArgsPanel.IsVisible = a.Kind != InstallerKind.PowerShell;
+        IncludeFolderBox.IsChecked = a.IncludeSourceFolder;
+        WinDetectionBox.SelectedItem = WinDetectionBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string?)i.Tag == a.Detection.ToString());
+        DisplayNameBox.Text = a.DisplayNamePattern; DetectFileBox.Text = a.DetectFilePath; DetectMinVersionBox.Text = a.DetectMinVersion;
+        UninstallFileBox.Text = a.UninstallFile; UninstallArgsBox.Text = a.UninstallArgs;
+        ProductCodeBox.Text = a.ProductCode; SilentArgsBox.Text = a.UninstallSilentArgs;
+        UpdateWinDetectionPanels();
+    }
+
+    void UpdateWinDetectionPanels()
+    {
+        var tag = (WinDetectionBox.SelectedItem as ComboBoxItem)?.Tag as string;
+        // Uninstall can look the name up even when detection uses something else, so EXEs always show it.
+        WinNamePanel.IsVisible = tag == "Registry" || _project?.App.Kind == InstallerKind.Exe;
+        WinFilePanel.IsVisible = tag == "File";
+        WinVersionPanel.IsVisible = tag != "Marker";
     }
 
     void OnFormChanged()
@@ -346,8 +395,14 @@ public partial class MainWindow : Window
         BuildStatus.Text = p.Package == null ? (p.App.IsScriptApp ? "Build a .pkg that runs the script, then encrypt it for Intune." : script ? "Check the script and write the copy Intune gets (LF line endings)." : "Encrypt and verify the package for Intune.")
             : p.PackageStale ? "Settings changed since the last build: build again."
             : $"{Path.GetFileName(p.PackageFile)}, {Util.FormatSize(p.Package.PackageSize)}, verified {p.Package.BuiltAt:HH:mm}.";
+        if (!p.App.ForMac)
+        {
+            RawInstallText.Text = $"Runs: {p.App.RawInstallCommand}";
+            WinDetectionSummary.Text = p.App.DetectionSummary + (p.App.Detection == DetectionMethod.Registry ? " (Deploy/Detect.ps1)" : "");
+            UninstallSummary.Text = p.App.RawUninstallCommand;
+        }
         var t = p.LastTest;
-        if (t == null) { VerdictText.Text = "Not tested."; VerdictBorder.Background = new SolidColorBrush(Color.Parse("#F1F5F9")); }
+        if (t == null) { VerdictText.Text = p.App.ForMac ? "Not tested." : "Not tested (needs Windows)."; VerdictBorder.Background = new SolidColorBrush(Color.Parse("#F1F5F9")); }
         else
         {
             bool current = t.PackageSha256 == p.Package?.PackageSha256 && !p.PackageStale;
@@ -355,7 +410,7 @@ public partial class MainWindow : Window
             VerdictBorder.Background = new SolidColorBrush(Color.Parse(t.Verdict == "PASS" ? "#DCFCE7" : t.Verdict.StartsWith("PASS") ? "#FEF3C7" : "#FEE2E2"));
         }
         var u = p.Uploads.LastOrDefault();
-        UploadStatus.Text = u == null ? $"Creates or updates a {(p.App.IsShellScriptUpload ? "macOS shell script" : "macOS app")} in Intune and can assign it."
+        UploadStatus.Text = u == null ? $"Creates or updates a {(p.App.IsShellScriptUpload ? "macOS shell script" : p.App.ForMac ? "macOS app" : "Windows app (Win32)")} in Intune and can assign it."
             : $"Uploaded {u.At:yyyy-MM-dd HH:mm} to {u.Cloud} ({u.Assignment}).";
     }
 
@@ -374,11 +429,14 @@ public partial class MainWindow : Window
         if (_project == null) return;
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "Choose a logo (PNG, JPEG, ICNS or an app)",
-            FileTypeFilter = new[] { new FilePickerFileType("Images") { Patterns = new[] { "*.png", "*.jpg", "*.jpeg", "*.icns", "*.heic" } } },
+            Title = "Choose a logo (PNG, JPEG, ICNS, ICO, or an EXE/MSI for its icon)",
+            FileTypeFilter = new[] { new FilePickerFileType("Images") { Patterns = new[] { "*.png", "*.jpg", "*.jpeg", "*.icns", "*.heic", "*.ico", "*.exe", "*.msi" } } },
         });
         if (files.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
-        var png = path.EndsWith(".app") ? await MacIcon.FromAppAsync(path) : await MacIcon.ToPngAsync(path);
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        var png = ext == ".app" ? await MacIcon.FromAppAsync(path)
+            : ext is ".exe" or ".msi" ? await MacIcon.FromWindowsFileAsync(path)
+            : await MacIcon.ToPngAsync(path);
         if (png == null) { await Dialogs.Show(this, "Logo", "Could not read that image."); return; }
         _project.Logo = png;
         ShowLogo();
@@ -454,6 +512,13 @@ public partial class MainWindow : Window
         if (p == null) return;
         if (!Shell.IsMac) { await Dialogs.Show(this, "Test on this Mac", "The test only runs on macOS."); return; }
         ReadForm();
+        if (!p.App.ForMac)
+        {
+            await Dialogs.Show(this, "Test a Windows app",
+                "Windows apps are tested in Windows Sandbox, and a Mac can't run it.\n\n" +
+                "To test this app, import the same installer in PackPilot for Windows on a Windows 10/11 Pro or Enterprise PC, or upload it from here and assign it to a pilot group first.");
+            return;
+        }
         if (p.App.IsMacScript) { await TestScriptAsync(p); return; }
         bool remove = RemoveAfterBox.IsChecked == true;
         var what = p.App.Kind == InstallerKind.MacPkg ? $"runs installer -pkg on {p.App.SetupFileName} as root" : $"copies the apps in {p.App.SetupFileName} to /Applications";

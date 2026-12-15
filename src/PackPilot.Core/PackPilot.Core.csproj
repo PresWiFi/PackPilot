@@ -10,5 +10,7 @@
     <!-- Microsoft sign-in (MSAL) for the Intune upload; SharpCompress for bzip2/LZMA DMG chunks. -->
     <PackageReference Include="Microsoft.Identity.Client" Version="4.61.3" />
     <PackageReference Include="SharpCompress" Version="0.50.12" />
+    <!-- Authenticode signatures (SignedCms) for reading Windows installers on a Mac. -->
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="8.0.2" />
   </ItemGroup>
 </Project>

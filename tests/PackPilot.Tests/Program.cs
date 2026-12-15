@@ -144,6 +144,8 @@ try
     MacPkgTest(root, Check);
     await MacFlowTest(root, Check);
     await MacScriptTest(root, Check);
+    if (Environment.GetEnvironmentVariable("PACKPILOT_WIN_SAMPLES") is { Length: > 0 } winDir && Directory.Exists(winDir))
+        WindowsReadersTest(winDir, root, Check);
 
     // 4. Validation
     var bad = new AppDefinition { SourcePath = setup, Name = "A", Version = "1", Detection = DetectionMethod.Registry, DisplayNamePattern = "*" };
@@ -599,3 +601,32 @@ static async Task MacScriptTest(string root, Action<bool, string> Check)
 }
 
 static bool Throws(Action a) { try { a(); return false; } catch { return true; } }
+
+
+// Real Windows installers read with the cross-platform readers (the path the Mac app takes).
+static void WindowsReadersTest(string dir, string root, Action<bool, string> Check)
+{
+    foreach (var f in Directory.GetFiles(dir).Where(f => f.EndsWith(".msi") || f.EndsWith(".exe")).OrderBy(f => f))
+    {
+        var a = InstallerAnalyzer.Analyze(f);
+        Console.WriteLine($"      {Path.GetFileName(f)}: {a.EngineLabel} | '{a.Name}' {a.Version} | {a.Publisher} | {a.Architecture} | code {a.ProductCode}");
+        Console.WriteLine($"        signature: {a.Signature}");
+        var icon = f.EndsWith(".msi") ? InstallerAnalyzer.ReadMsiIcon(f) : InstallerAnalyzer.ReadExeIcon(f);
+        Console.WriteLine($"        icon: {(icon == null ? "none" : $"{icon.Length} bytes")}");
+        Check(a.Name.Length > 0 && a.Version != "1.0.0" && a.Publisher != "Unknown publisher", $"windows reader: {Path.GetFileName(f)} name, version, publisher");
+        if (a.Kind == InstallerKind.Msi) Check(a.ProductCode.StartsWith("{") && a.Architecture is "x64" or "x86" or "arm64", $"windows reader: {Path.GetFileName(f)} product code and platform");
+        var p = new Project { App = a, OutputRoot = Path.Combine(root, "win-" + Path.GetFileNameWithoutExtension(f)) };
+        PackageBuilder.Build(p);
+        Check(p.Package!.Verified && File.Exists(Path.Combine(p.DeployDir, "Deploy-ToIntune.ps1")), $"windows reader: {Path.GetFileName(f)} builds a verified .intunewin off Windows");
+        // A signed file with one byte changed must fail the hash check.
+        if (a.Signature.StartsWith("Valid") || a.Signature.Contains("signature is intact"))
+        {
+            var bad = Path.Combine(root, "tampered-" + Path.GetFileName(f));
+            var bytes = File.ReadAllBytes(f);
+            bytes[bytes.Length / 2] ^= 0xFF;
+            File.WriteAllBytes(bad, bytes);
+            var sig = PackPilot.Core.Windows.Authenticode.Check(bad);
+            Check(sig.StartsWith("HashMismatch"), $"windows reader: tampered {Path.GetFileName(f)} reported as {sig.Split(':')[0]}");
+        }
+    }
+}
