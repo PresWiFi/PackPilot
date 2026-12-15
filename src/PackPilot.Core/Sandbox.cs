@@ -81,7 +81,7 @@ public static class Sandbox
     }
 
     /// <summary>Writes Package\ (the .intunewin) and Test\ (script, config, Detect.ps1) under <paramref name="dir"/>.</summary>
-    static (string PkgDir, string TestDir) WriteKit(Project p, string dir, string runId)
+    public static (string PkgDir, string TestDir) WriteKit(Project p, string dir, string runId, string where = "")
     {
         var a = p.App;
         var pkgDir = Path.Combine(dir, "Package");
@@ -99,6 +99,8 @@ public static class Sandbox
             timeoutMinutes = Math.Clamp(a.SandboxTimeoutMinutes, 5, 240),
             skipUninstall = a.SandboxSkipUninstall,
             displayNamePattern = a.DisplayNamePattern,
+            runner = where.Length > 0,
+            where,
         };
         File.WriteAllText(Path.Combine(testDir, "test-config.json"), JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true }));
         return (pkgDir, testDir);

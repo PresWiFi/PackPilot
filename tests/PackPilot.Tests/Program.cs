@@ -144,8 +144,12 @@ try
     MacPkgTest(root, Check);
     await MacFlowTest(root, Check);
     await MacScriptTest(root, Check);
+    await WindowsRunnerFakeTest(root, Check);
     if (Environment.GetEnvironmentVariable("PACKPILOT_WIN_SAMPLES") is { Length: > 0 } winDir && Directory.Exists(winDir))
         WindowsReadersTest(winDir, root, Check);
+    if (Environment.GetEnvironmentVariable("PACKPILOT_WIN_RUNNER_REPO") is { Length: > 0 } winRepo)
+        foreach (var f in (Environment.GetEnvironmentVariable("PACKPILOT_WIN_RUNNER_FILES") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
+            await RealWindowsRunnerTest(winRepo, f, root, Check);
 
     // 4. Validation
     var bad = new AppDefinition { SourcePath = setup, Name = "A", Version = "1", Detection = DetectionMethod.Registry, DisplayNamePattern = "*" };
@@ -629,4 +633,112 @@ static void WindowsReadersTest(string dir, string root, Action<bool, string> Che
             Check(sig.StartsWith("HashMismatch"), $"windows reader: tampered {Path.GetFileName(f)} reported as {sig.Split(':')[0]}");
         }
     }
+}
+
+
+// Real GitHub Windows runner (costs Actions minutes): PACKPILOT_WIN_RUNNER_REPO=owner/name, PACKPILOT_WIN_RUNNER_TOKEN,
+// PACKPILOT_WIN_RUNNER_FILES=a.msi;b.exe, optional PACKPILOT_WIN_RUNNER_IMAGE.
+static async Task RealWindowsRunnerTest(string repo, string file, string root, Action<bool, string> Check)
+{
+    var app = InstallerAnalyzer.Analyze(file);
+    var proj = new Project { App = app, OutputRoot = Path.Combine(root, "winrunner-" + Path.GetFileNameWithoutExtension(file)) };
+    PackageBuilder.Build(proj);
+    var image = Environment.GetEnvironmentVariable("PACKPILOT_WIN_RUNNER_IMAGE") is { Length: > 0 } i ? i : PackPilot.Core.Windows.WindowsRunner.DefaultRunner;
+    var runner = new PackPilot.Core.Windows.WindowsRunner(repo, Environment.GetEnvironmentVariable("PACKPILOT_WIN_RUNNER_TOKEN") ?? "");
+    var r = await runner.RunAsync(proj, image, l => Console.WriteLine("      [win] " + l), CancellationToken.None);
+    foreach (var s in r.Steps) Console.WriteLine($"      {(s.Ok ? "ok  " : "FAIL")} {s.Step}: {s.Detail.Split('\n')[0]}");
+    if (r.Learned != null) Console.WriteLine($"      learned: '{r.Learned.DisplayName}' {r.Learned.DisplayVersion} code {r.Learned.ProductCode} file {r.Learned.DetectFile}");
+    Check(r.Verdict.StartsWith("PASS"), $"real windows runner {Path.GetFileName(file)}: {r.Verdict} on {r.Where}");
+}
+
+
+// The GitHub Windows runner round trip against a fake GitHub API, with a 7-Zip-like PowerShell app.
+static async Task WindowsRunnerFakeTest(string root, Action<bool, string> Check)
+{
+    var dir = Path.Combine(root, "winrunner-src");
+    Directory.CreateDirectory(dir);
+    var script = Path.Combine(dir, "Install-Contoso.ps1");
+    File.WriteAllText(script, "Write-Output 'installed'\n");
+    var proj = new Project { App = InstallerAnalyzer.Analyze(script), OutputRoot = Path.Combine(root, "winrunner-out") };
+    PackageBuilder.Build(proj);
+
+    int port = Random.Shared.Next(40001, 60000);
+    var prefix = $"http://localhost:{port}/";
+    using var listener = new System.Net.HttpListener();
+    listener.Prefixes.Add(prefix);
+    listener.Start();
+    JsonNode? dispatch = null;
+    var kitEntries = new List<string>();
+    bool released = false, blobGotToken = false, putWorkflow = false;
+    int dispatchCalls = 0, runPolls = 0;
+    var server = Task.Run(async () =>
+    {
+        while (listener.IsListening)
+        {
+            System.Net.HttpListenerContext ctx;
+            try { ctx = await listener.GetContextAsync(); } catch { break; }
+            var req = ctx.Request; var path = req.Url!.AbsolutePath; var m = req.HttpMethod;
+            string body = "";
+            if (path.Contains("/assets"))
+            {
+                using var ms = new MemoryStream(); await req.InputStream.CopyToAsync(ms);
+                using var kit = new ZipArchive(new MemoryStream(ms.ToArray()));
+                kitEntries.AddRange(kit.Entries.Select(e => e.FullName.Replace('\\', '/')));
+            }
+            else body = await new StreamReader(req.InputStream).ReadToEndAsync();
+            string reply = "{}"; int code = 200;
+            var testId = dispatch?["inputs"]?["test_id"]?.GetValue<string>() ?? "";
+            if (m == "GET" && path == "/repos/me/wintest") reply = """{"private":true,"default_branch":"main"}""";
+            else if (m == "GET" && path.Contains("/contents/")) { code = 404; reply = """{"message":"Not Found"}"""; }
+            else if (m == "PUT" && path.EndsWith("/contents/.github/workflows/packpilot-windows-test.yml")) { putWorkflow = true; code = 201; }
+            else if (m == "POST" && path == "/repos/me/wintest/releases") { reply = """{"id":7}"""; code = 201; }
+            else if (m == "POST" && path == "/up/repos/me/wintest/releases/7/assets") { reply = """{"id":99}"""; code = 201; }
+            else if (m == "POST" && path.EndsWith("/dispatches"))
+            {
+                // The first call fails like a freshly added workflow does.
+                if (++dispatchCalls == 1) { code = 404; reply = """{"message":"Not Found"}"""; }
+                else { dispatch = JsonNode.Parse(body); code = 204; reply = ""; }
+            }
+            else if (m == "GET" && path.EndsWith("/workflows/packpilot-windows-test.yml/runs"))
+                reply = $$"""{"workflow_runs":[{"id":55,"display_title":"PackPilot Windows test {{testId}}","html_url":"https://github.example/run/55"}]}""";
+            else if (m == "GET" && path == "/repos/me/wintest/actions/runs/55")
+                reply = ++runPolls < 2 ? """{"status":"in_progress"}""" : """{"status":"completed","conclusion":"success"}""";
+            else if (m == "GET" && path == "/repos/me/wintest/actions/runs/55/artifacts")
+                reply = $$"""{"artifacts":[{"name":"packpilot-windows-test-{{testId}}","archive_download_url":"{{prefix}}dl/art"}]}""";
+            else if (m == "GET" && path == "/dl/art") { code = 302; ctx.Response.RedirectLocation = prefix + "blob/art"; reply = ""; }
+            else if (m == "GET" && path == "/blob/art")
+            {
+                blobGotToken = req.Headers["Authorization"] != null;
+                using var ms = new MemoryStream();
+                using (var z = new ZipArchive(ms, ZipArchiveMode.Create, true))
+                {
+                    // PowerShell's ConvertTo-Json output, with a BOM, as Set-Content -Encoding UTF8 writes it.
+                    using (var w = new StreamWriter(z.CreateEntry($"{testId}/result.json").Open(), new System.Text.UTF8Encoding(true)))
+                        w.Write($$"""{"runId":"{{testId}}","app":"Contoso 1.0","verdict":"PASS","where":"","steps":[{"step":"Install","ok":true,"detail":"exit code 0"},{"step":"Detect after install","ok":true,"detail":"detected"}],"learned":{"displayName":"Contoso Notes","displayVersion":"1.2.0"},"installExitCode":0}""");
+                    using (var w = new StreamWriter(z.CreateEntry($"{testId}/progress.log").Open())) w.Write("done");
+                }
+                var zb = ms.ToArray();
+                ctx.Response.ContentType = "application/zip";
+                await ctx.Response.OutputStream.WriteAsync(zb);
+                ctx.Response.Close();
+                continue;
+            }
+            else if (m == "DELETE" && path == "/repos/me/wintest/releases/7") { released = true; code = 204; reply = ""; }
+            else { code = 404; reply = $$"""{"message":"unexpected {{m}} {{path}}"}"""; }
+            ctx.Response.StatusCode = code;
+            var bytes = System.Text.Encoding.UTF8.GetBytes(reply);
+            if (bytes.Length > 0) await ctx.Response.OutputStream.WriteAsync(bytes);
+            ctx.Response.Close();
+        }
+    });
+    var runner = new PackPilot.Core.Windows.WindowsRunner("me/wintest", "tok", prefix.TrimEnd('/'), prefix + "up") { PollInterval = TimeSpan.FromMilliseconds(50) };
+    var r = await runner.RunAsync(proj, "windows-2025", _ => { }, CancellationToken.None);
+    listener.Stop();
+    Check(putWorkflow, "windows runner: workflow added to the repo");
+    Check(kitEntries.Any(e => e.StartsWith("Package/") && e.EndsWith(".intunewin")) && kitEntries.Contains("Test/Test-InSandbox.ps1") && kitEntries.Contains("Test/test-config.json"),
+          "windows runner: kit has the .intunewin and the Sandbox test script");
+    Check(dispatchCalls == 2 && dispatch?["inputs"]?["asset_id"]?.GetValue<string>() == "99", "windows runner: dispatch retried after 404, with the asset");
+    Check(r.Verdict == "PASS" && r.Where == "GitHub windows-2025 runner" && r.Learned?.DisplayName == "Contoso Notes" && File.Exists(Path.Combine(r.ResultsFolder, "progress.log")),
+          $"windows runner: results read, learned values kept ({r.Verdict})");
+    Check(!blobGotToken && released, "windows runner: token not sent to artifact storage; draft release deleted");
 }

@@ -53,7 +53,7 @@ public partial class UploadWindow : Window
             IntentBox.SelectedIndex = 0;
         }
         var t = p.LastTest;
-        string? warn = t == null || t.PackageSha256 != p.Package?.PackageSha256 ? (a.ForMac ? $"This {(a.IsShellScriptUpload ? "script" : "build")} has not been tested on a Mac." : "This Windows app has not been tested (Windows Sandbox needs a Windows PC). Assign it to a pilot group first.")
+        string? warn = t == null || t.PackageSha256 != p.Package?.PackageSha256 ? (a.ForMac ? $"This {(a.IsShellScriptUpload ? "script" : "build")} has not been tested on a Mac." : "This build has not been tested. Test it on a GitHub Windows runner first, or assign it to a pilot group.")
             : t.Verdict != "PASS" ? $"The last test of this build was {t.Verdict}." : null;
         if (warn != null) { Warning.Text = warn + " You can still upload it; assign it to a pilot group first."; Warning.IsVisible = true; }
         Closing += OnClosing;

@@ -1,0 +1,61 @@
+# Written by PackPilot. Tests a Win32 app package on a throwaway GitHub Windows runner, with the same
+# Test-InSandbox.ps1 that Windows Sandbox runs: detect, install as SYSTEM, detect, uninstall, detect.
+# PackPilot uploads the test kit (package + script) as an asset of a draft release, starts this workflow,
+# downloads the "packpilot-windows-test-<id>" artifact and deletes the draft release.
+name: PackPilot Windows test
+run-name: PackPilot Windows test ${{ inputs.test_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      test_id:
+        description: PackPilot test ID
+        required: true
+        type: string
+      asset_id:
+        description: Release asset ID of the test kit (.zip)
+        required: true
+        type: string
+      runner:
+        description: Windows runner image
+        required: false
+        type: string
+        default: windows-2025
+      timeout_minutes:
+        description: Job time limit in minutes
+        required: false
+        type: string
+        default: "60"
+
+permissions:
+  contents: write   # read the draft release asset (drafts are only visible with write access)
+
+jobs:
+  test:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ fromJSON(inputs.timeout_minutes) }}
+    steps:
+      - name: Download the test kit
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_ID: ${{ inputs.asset_id }}
+        run: |
+          New-Item -ItemType Directory -Path C:\PackPilot -Force | Out-Null
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/octet-stream'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          Invoke-WebRequest -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/assets/$env:ASSET_ID" -Headers $headers -OutFile C:\PackPilot\kit.zip
+          Expand-Archive -LiteralPath C:\PackPilot\kit.zip -DestinationPath C:\PackPilot -Force
+          Get-ChildItem -Recurse C:\PackPilot | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+          [Environment]::OSVersion.VersionString
+
+      - name: Test
+        shell: powershell
+        run: powershell.exe -ExecutionPolicy Bypass -NoProfile -File C:\PackPilot\Test\Test-InSandbox.ps1 -NoPause
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packpilot-windows-test-${{ inputs.test_id }}
+          path: C:\PackPilot\Test\Results
+          retention-days: 3

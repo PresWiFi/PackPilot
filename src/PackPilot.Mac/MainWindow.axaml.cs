@@ -8,6 +8,7 @@ using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using PackPilot.Core;
 using PackPilot.Core.Mac;
+using PackPilot.Core.Windows;
 
 namespace PackPilot.Mac;
 
@@ -39,6 +40,10 @@ public partial class MainWindow : Window
         IncludeFolderBox.IsCheckedChanged += (_, _) => OnFormChanged();
         WinDetectionBox.SelectionChanged += (_, _) => { UpdateWinDetectionPanels(); OnFormChanged(); };
         ScriptMinOsBox.TextChanged += (_, _) => OnFormChanged();
+        GitHubRunnerBox.ItemsSource = WindowsRunner.Runners;
+        GitHubRunnerBox.SelectedItem = Settings.Get("GitHubRunner") is { } gr && WindowsRunner.Runners.Contains(gr) ? gr : WindowsRunner.DefaultRunner;
+        GitHubRepoBox.Text = Settings.Get("GitHubRepo") ?? "";
+        Opened += async (_, _) => { if (await Keychain.GetAsync() is { } tok) GitHubTokenBox.Text = tok; };
         AddHandler(DragDrop.DragOverEvent, (_, e) => e.DragEffects = e.Data.Contains(DataFormats.Files) ? DragDropEffects.Copy : DragDropEffects.None);
         AddHandler(DragDrop.DropEvent, async (_, e) =>
         {
@@ -148,7 +153,7 @@ public partial class MainWindow : Window
             if (app.MacApps.Count > 0) _project.Note("Bundles for detection: " + string.Join(", ", app.MacApps.Select(b => $"{b.Id} {b.Version}")) + ".");
             if (app.Mac != null) foreach (var w in app.Mac.Warnings) _project.Note("Check: " + w);
             if (app.IsMacScript) foreach (var w in MacScript.Warnings(File.ReadAllBytes(source))) _project.Note("Check: " + w);
-            else if (windows) Log("Windows app: check the install arguments and detection. A Mac can't run Windows Sandbox, so test it with PackPilot for Windows or on a pilot group.");
+            else if (windows) Log("Windows app: check the install arguments and detection, then build and test it on a GitHub Windows runner.");
             else if (app.MacApps.Count == 0) Log("No app bundle found: enter the bundle ID and version under Detection before you build.");
             LoadForm();
         }
@@ -248,7 +253,8 @@ public partial class MainWindow : Window
             DetectionCard.IsVisible = !script && !win;
             WindowsCard.IsVisible = win;
             if (win) LoadWindowsFields(a);
-            TestButton.Content = win ? "2   Test (needs Windows)" : "2   Test on this Mac";
+            TestButton.Content = win ? "2   Test on a GitHub Windows runner" : "2   Test on this Mac";
+            GitHubPanel.IsVisible = win;
             PublisherPanel.IsVisible = LogoPanel.IsVisible = !shellScript;
             DeliverBox.SelectedIndex = a.MacScriptAsApp ? 1 : 0;
             ScriptAppPanel.IsVisible = a.IsScriptApp;
@@ -266,7 +272,7 @@ public partial class MainWindow : Window
             RemoveAfterBox.IsVisible = !shellScript && !win;
             RemoveAfterBox.Content = a.IsScriptApp ? "Forget the receipt after the test" : "Remove the app after the test";
             TestHint.Text = win
-                ? "Windows apps are tested in Windows Sandbox, which a Mac can't run. Import the same installer in PackPilot for Windows to test it, or assign the upload to a pilot group first."
+                ? "Runs the Windows Sandbox test on a fresh GitHub-hosted Windows machine: detect, install as SYSTEM, detect, uninstall, detect. The package goes to a draft release in your repository for the test and is deleted afterwards."
                 : a.IsScriptApp
                 ? "Installs the .pkg here as Intune would (asks for your password), which runs the script, then checks the receipt Intune detects. The script's changes stay."
                 : script
@@ -402,7 +408,7 @@ public partial class MainWindow : Window
             UninstallSummary.Text = p.App.RawUninstallCommand;
         }
         var t = p.LastTest;
-        if (t == null) { VerdictText.Text = p.App.ForMac ? "Not tested." : "Not tested (needs Windows)."; VerdictBorder.Background = new SolidColorBrush(Color.Parse("#F1F5F9")); }
+        if (t == null) { VerdictText.Text = "Not tested."; VerdictBorder.Background = new SolidColorBrush(Color.Parse("#F1F5F9")); }
         else
         {
             bool current = t.PackageSha256 == p.Package?.PackageSha256 && !p.PackageStale;
@@ -512,13 +518,7 @@ public partial class MainWindow : Window
         if (p == null) return;
         if (!Shell.IsMac) { await Dialogs.Show(this, "Test on this Mac", "The test only runs on macOS."); return; }
         ReadForm();
-        if (!p.App.ForMac)
-        {
-            await Dialogs.Show(this, "Test a Windows app",
-                "Windows apps are tested in Windows Sandbox, and a Mac can't run it.\n\n" +
-                "To test this app, import the same installer in PackPilot for Windows on a Windows 10/11 Pro or Enterprise PC, or upload it from here and assign it to a pilot group first.");
-            return;
-        }
+        if (!p.App.ForMac) { await TestOnWindowsRunnerAsync(p); return; }
         if (p.App.IsMacScript) { await TestScriptAsync(p); return; }
         bool remove = RemoveAfterBox.IsChecked == true;
         var what = p.App.Kind == InstallerKind.MacPkg ? $"runs installer -pkg on {p.App.SetupFileName} as root" : $"copies the apps in {p.App.SetupFileName} to /Applications";
@@ -554,6 +554,73 @@ public partial class MainWindow : Window
         catch (OperationCanceledException) { Log("Test cancelled."); }
         catch (Exception ex) { await Error("Test failed", ex); }
         finally { _cts = null; SetBusy(false); RefreshStatus(); }
+    }
+
+    async Task TestOnWindowsRunnerAsync(Project p)
+    {
+        var repo = GitHubRepoBox.Text?.Trim() ?? "";
+        var token = GitHubTokenBox.Text?.Trim() ?? "";
+        var image = GitHubRunnerBox.SelectedItem as string ?? WindowsRunner.DefaultRunner;
+        if (repo.Count(c => c == '/') != 1 || token.Length == 0)
+        {
+            await Dialogs.Show(this, "Test on a GitHub Windows runner",
+                "Enter a GitHub repository (owner/name) and a token under the Test button first.\n\n" +
+                "Use a private repository: the package is uploaded there for the length of the test. Create a fine-grained token for that repository only, with Contents, Actions and Workflows set to read and write.");
+            return;
+        }
+        if (await Dialogs.Show(this, "Test on a GitHub Windows runner",
+                $"PackPilot uploads the package to a draft release in {repo}, runs the Windows Sandbox test on a fresh {image} machine, downloads the results and deletes the release. Run logs stay in the repository's Actions history.\n\n" +
+                "It uses the repository's free Actions minutes (Windows counts 2x; a test takes about 3-10 minutes). It only costs money if you've set an Actions spending limit above $0.\n\n" +
+                "The runner is Windows Server" + (image.Contains("11") ? " (here: Windows 11 on ARM, x64 installers run emulated)" : "") + " with software preinstalled, so it's close to, but not the same as, a clean Windows 10/11 PC.",
+                "Run the test", "Cancel") != "Run the test") return;
+        Settings.Set("GitHubRepo", repo);
+        Settings.Set("GitHubRunner", image);
+        if (RememberTokenBox.IsChecked == true) await Keychain.SetAsync(token); else await Keychain.DeleteAsync();
+        if (p.PackageStale)
+        {
+            Log("Settings changed since the last build (or no build yet): building first.");
+            if (!await BuildAsync()) return;
+        }
+        _cts = new CancellationTokenSource();
+        SetBusy(true, $"Testing on a GitHub {image} runner...");
+        try
+        {
+            var result = await new WindowsRunner(repo, token).RunAsync(p, image, l => Log("  " + l), _cts.Token);
+            p.Tests.Add(result);
+            p.Note($"Test {result.RunId} on {result.Where}: {result.Verdict}. " + string.Join("; ", result.Steps.Select(s => $"{s.Step} {(s.Ok ? "pass" : "FAIL")}")));
+            DeploymentKit.Write(p);
+            PackageBuilder.Finish(p);
+            RefreshStatus();
+            if (result.Verdict == "PASS") Log("Test passed.");
+            // What the install added to Programs and Features can fix detection and uninstall, as in PackPilot for Windows.
+            var changes = result.Learned == null ? new List<string>() : PreviewLearned(p, result.Learned);
+            if (changes.Count > 0)
+            {
+                if (await Dialogs.Show(this, "Use what the test learned?",
+                        $"The test saw the app install as \"{result.Learned!.DisplayName}\" {result.Learned.DisplayVersion}.\n\nUse that for detection and uninstall?\n\n  " +
+                        string.Join("\n  ", changes) + "\n\nPackPilot rebuilds the package. Test again afterwards to confirm.", "Use it", "Not now") == "Use it")
+                {
+                    var applied = Sandbox.ApplyLearned(p.App, result.Learned);
+                    p.Note("Applied what the test learned: " + string.Join("; ", applied) + ".");
+                    LoadForm();
+                    await BuildAsync();
+                }
+            }
+            else if (result.Verdict != "PASS")
+                await Dialogs.Show(this, $"Test {(result.Verdict.StartsWith("PASS") ? "passed with warnings" : "failed")}",
+                    string.Join("\n\n", result.Steps.Where(s => !s.Ok).Select(s => $"• {s.Step}: {s.Detail.Split('\n')[0]}")
+                        .Concat(Sandbox.FailureHints(p.App, result).Select(h => "Hint: " + h))) +
+                    "\n\nDetails are in the report and in " + result.ResultsFolder);
+        }
+        catch (OperationCanceledException) { Log("Stopped waiting. The run may still finish on GitHub; delete its draft release there if it's left over."); }
+        catch (Exception ex) { await Error("Test failed", ex); }
+        finally { _cts = null; SetBusy(false); RefreshStatus(); }
+    }
+
+    static List<string> PreviewLearned(Project p, LearnedValues learned)
+    {
+        var copy = System.Text.Json.JsonSerializer.Deserialize<AppDefinition>(System.Text.Json.JsonSerializer.Serialize(p.App, Project.JsonOpts), Project.JsonOpts)!;
+        return Sandbox.ApplyLearned(copy, learned);
     }
 
     async Task TestScriptAsync(Project p)
