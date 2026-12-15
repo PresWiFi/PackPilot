@@ -512,7 +512,12 @@ public static class Scripts
 
             # 2. Detection on a clean machine.
             $d = Invoke-AsSystem $ps64 $detectArgs $work $detectTimeout
-            if (Test-Detected $d) { Add-Step 'Detect before install' $false "the app is reported as ALREADY installed on a clean Windows: the rule is too broad ($($d.Output))"; $verdict = 'FAIL' }
+            if ((Test-Detected $d) -and $cfg.runner) {
+                # GitHub's runner images ship with software preinstalled (7-Zip, VC++ runtimes...): not a broad rule.
+                Add-Step 'Detect before install' $false "already installed on the GitHub runner image ($($d.Output)). The install and detection below may only see that copy, so this test can't prove the package installs it. Test in Windows Sandbox or on a pilot device."
+                $verdict = 'PASS WITH WARNINGS'
+            }
+            elseif (Test-Detected $d) { Add-Step 'Detect before install' $false "the app is reported as ALREADY installed on a clean Windows: the rule is too broad ($($d.Output))"; $verdict = 'FAIL' }
             else { Add-Step 'Detect before install' $true 'not installed, as expected' }
 
             # 3. Install as SYSTEM from 32-bit PowerShell, the way the Intune agent starts it.
@@ -626,7 +631,7 @@ public static class Scripts
         Get-ChildItem -LiteralPath $work -Filter '*.out' -ErrorAction SilentlyContinue | Copy-Item -Destination $logDir -ErrorAction SilentlyContinue
 
         $json = [ordered]@{
-            runId = $RunId; app = $appName; runAt = (Get-Date).ToString('s'); verdict = $verdict; sessionRun = $SessionRun
+            runId = $RunId; app = $appName; runAt = (Get-Date).ToString('s'); verdict = $verdict; sessionRun = $SessionRun; where = "$($cfg.where)"
             installExitCode = $installCode; installSeconds = $installSecs; steps = $steps; learned = $learned
             installOutput = "$installOutput".Substring([Math]::Max(0, "$installOutput".Length - 6000))
             uninstallOutput = "$uninstallOutput".Substring([Math]::Max(0, "$uninstallOutput".Length - 6000))

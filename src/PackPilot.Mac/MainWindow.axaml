@@ -239,6 +239,15 @@
             <Button x:Name="TestButton" Classes="primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="OnTest" Content="2   Test on this Mac" />
             <TextBlock x:Name="TestHint" Classes="muted" TextWrapping="Wrap" Text="Installs it here as Intune would (asks for your password), then checks signature, Gatekeeper and detection." />
             <CheckBox x:Name="RemoveAfterBox" Content="Remove the app after the test" IsChecked="True" />
+            <StackPanel x:Name="GitHubPanel" IsVisible="False" Spacing="2">
+              <TextBlock Classes="label" Text="GitHub repository (owner/name, private)" />
+              <TextBox x:Name="GitHubRepoBox" Watermark="you/PackPilot-Tests" />
+              <TextBlock Classes="label" Text="Token" ToolTip.Tip="A fine-grained token for that repository only: Contents, Actions and Workflows set to read and write." />
+              <TextBox x:Name="GitHubTokenBox" PasswordChar="•" Watermark="Contents, Actions, Workflows: read and write" />
+              <CheckBox x:Name="RememberTokenBox" Content="Keep the token in the Keychain" IsChecked="True" />
+              <TextBlock Classes="label" Text="Runner" />
+              <ComboBox x:Name="GitHubRunnerBox" HorizontalAlignment="Stretch" />
+            </StackPanel>
             <Border x:Name="VerdictBorder" CornerRadius="6" Padding="10,6" Background="#F1F5F9" Margin="0,4,0,0">
               <TextBlock x:Name="VerdictText" TextWrapping="Wrap" FontSize="12" Text="Not tested." />
             </Border>
