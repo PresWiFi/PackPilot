@@ -22,6 +22,12 @@ public static class InstallerAnalyzer
         try { return Msi.ReadProductIcon(path); } catch { return null; }
     }
 
+    /// <summary>An EXE's largest icon as .ico bytes, read from its resources on any OS, or null. Never throws.</summary>
+    public static byte[]? ReadExeIcon(string path)
+    {
+        try { return Windows.PeFile.Load(path).Icon(); } catch { return null; }
+    }
+
     public static AppDefinition Analyze(string path)
     {
         var fi = new FileInfo(path);
@@ -138,11 +144,23 @@ public static class InstallerAnalyzer
 
         try
         {
-            var v = FileVersionInfo.GetVersionInfo(app.SourcePath);
-            app.Name = (v.ProductName ?? "").Trim();
-            app.Publisher = (v.CompanyName ?? "").Trim();
-            app.Version = Util.CleanVersion(v.ProductVersion) is { Length: > 0 } pv ? pv : Util.CleanVersion(v.FileVersion);
-            app.Description = (v.FileDescription ?? "").Trim();
+            string productName, company, productVersion, fileVersion, description;
+            if (OperatingSystem.IsWindows())
+            {
+                var v = FileVersionInfo.GetVersionInfo(app.SourcePath);
+                (productName, company, productVersion, fileVersion, description) = (v.ProductName ?? "", v.CompanyName ?? "", v.ProductVersion ?? "", v.FileVersion ?? "", v.FileDescription ?? "");
+            }
+            else
+            {
+                // FileVersionInfo only reads native version resources on Windows.
+                var v = Windows.PeFile.Load(app.SourcePath).VersionStrings();
+                (productName, company, productVersion, fileVersion, description) = (v.GetValueOrDefault("ProductName", ""), v.GetValueOrDefault("CompanyName", ""),
+                    v.GetValueOrDefault("ProductVersion", ""), v.GetValueOrDefault("FileVersion", ""), v.GetValueOrDefault("FileDescription", ""));
+            }
+            app.Name = productName.Trim();
+            app.Publisher = company.Trim();
+            app.Version = Util.CleanVersion(productVersion) is { Length: > 0 } pv ? pv : Util.CleanVersion(fileVersion);
+            app.Description = description.Trim();
             // Setup programs often describe themselves ("Setup", "Installer"), which makes a poor description.
             if (app.Description.Contains("setup", StringComparison.OrdinalIgnoreCase) || app.Description.Contains("install", StringComparison.OrdinalIgnoreCase))
                 app.Description = "";
@@ -287,7 +305,8 @@ public static class InstallerAnalyzer
     // ── Signature (Get-AuthenticodeSignature checks the chain, unlike a bare certificate read) ──
     static string ReadSignature(string path)
     {
-        if (!OperatingSystem.IsWindows()) return "not checked (not running on Windows)";
+        if (!OperatingSystem.IsWindows())
+            return Path.GetExtension(path).Equals(".ps1", StringComparison.OrdinalIgnoreCase) ? "not checked (script)" : Windows.Authenticode.Check(path);
         try
         {
             var cmd = "$s = Get-AuthenticodeSignature -LiteralPath $env:PP_FILE; " +
@@ -326,8 +345,13 @@ static class Msi
 
     public static Dictionary<string, string> ReadProperties(string path, params string[] names)
     {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("MSI reading needs Windows");
         var result = new Dictionary<string, string>();
+        if (!OperatingSystem.IsWindows())
+        {
+            using var mdb = new Windows.MsiDatabase(path);
+            foreach (var (k, v) in mdb.Properties()) if (names.Contains(k)) result[k] = v;
+            return result;
+        }
         Check(MsiOpenDatabase(path, IntPtr.Zero, out var db), "open the MSI");
         try
         {
@@ -357,9 +381,13 @@ static class Msi
     /// </summary>
     public static byte[]? ReadProductIcon(string path)
     {
-        if (!OperatingSystem.IsWindows()) return null;
         var name = ReadProperties(path, "ARPPRODUCTICON").GetValueOrDefault("ARPPRODUCTICON", "");
         if (name.Length == 0) return null;
+        if (!OperatingSystem.IsWindows())
+        {
+            using var mdb = new Windows.MsiDatabase(path);
+            return mdb.Binary("Icon", name);
+        }
         Check(MsiOpenDatabase(path, IntPtr.Zero, out var db), "open the MSI");
         try
         {
@@ -389,6 +417,11 @@ static class Msi
     /// <summary>The Summary Information "Template" (platform;languages), e.g. "x64;1033".</summary>
     public static string ReadTemplate(string path)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            using var db = new Windows.MsiDatabase(path);
+            return db.Template();
+        }
         if (MsiGetSummaryInformation(IntPtr.Zero, path, 0, out var sum) != 0) return "";
         try
         {

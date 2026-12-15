@@ -11,10 +11,10 @@
         <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
           <Image Source="avares://PackPilot/Assets/PackPilot.png" Width="28" Height="28" />
           <TextBlock Text="PackPilot" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" />
-          <TextBlock Text="Intune macOS apps and scripts" Classes="muted" VerticalAlignment="Center" />
+          <TextBlock Text="Intune apps for macOS and Windows" Classes="muted" VerticalAlignment="Center" />
         </StackPanel>
         <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-          <Button x:Name="OpenButton" Content="Open .pkg, .dmg or script..." Click="OnBrowse" />
+          <Button x:Name="OpenButton" Content="Open an installer or script..." Click="OnBrowse" />
           <Button x:Name="ConvertFolderButton" Content="Convert a folder of DMGs..." Click="OnConvertFolder" />
           <Button x:Name="OpenProjectButton" Content="Open project..." Click="OnOpenProject" />
         </StackPanel>
@@ -39,8 +39,8 @@
         <StackPanel>
           <Border x:Name="DropZone" Classes="card" DragDrop.AllowDrop="True" Background="#EFF6FF" BorderBrush="#93C5FD" Padding="18">
             <StackPanel Spacing="4">
-              <TextBlock x:Name="DropTitle" Classes="h" Text="Drop a .pkg, .dmg or shell script here" />
-              <TextBlock x:Name="DropSub" Classes="muted" Text="Or use Open. A .dmg is turned into a .pkg with Convert-DmgToIntunePkg.sh. A .sh, .zsh, .bash or .command file becomes an Intune macOS shell script." />
+              <TextBlock x:Name="DropTitle" Classes="h" Text="Drop an installer or script here" />
+              <TextBlock x:Name="DropSub" Classes="muted" TextWrapping="Wrap" Text="Mac: .pkg, .dmg (turned into a .pkg with Convert-DmgToIntunePkg.sh), or a .sh, .zsh, .bash or .command script. Windows: .exe, .msi or .ps1, packaged as a Win32 app (.intunewin)." />
               <CheckBox x:Name="ConvertDmgBox" Content="Convert DMGs to PKG" IsChecked="True" Margin="0,6,0,0"
                         ToolTip.Tip="Off: upload the DMG itself as an Intune macOS app (DMG)." />
             </StackPanel>
@@ -133,6 +133,64 @@
                 <ComboBox x:Name="FrequencyBox" HorizontalAlignment="Stretch" />
                 <CheckBox x:Name="HideNotificationsBox" Content="Hide script notifications on devices" Margin="0,8,0,0" />
                 </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <Border x:Name="WindowsCard" Classes="card" IsVisible="False">
+              <StackPanel>
+                <TextBlock Classes="h" Text="Windows install" />
+                <TextBlock Classes="muted" Margin="0,4,0,0" TextWrapping="Wrap"
+                           Text="Intune runs Install.ps1 as SYSTEM, which runs the installer with these arguments and logs to the Intune logs folder." />
+                <StackPanel x:Name="InstallArgsPanel">
+                  <TextBlock Classes="label" Text="Silent install arguments" />
+                  <TextBox x:Name="InstallArgsBox" FontFamily="Menlo, Monaco, monospace" />
+                </StackPanel>
+                <TextBlock x:Name="RawInstallText" Classes="muted" TextWrapping="Wrap" FontFamily="Menlo, Monaco, monospace" FontSize="11" Margin="0,4,0,0" />
+                <CheckBox x:Name="IncludeFolderBox" Content="Include every file in the installer's folder" Margin="0,8,0,0" />
+
+                <TextBlock Classes="h" Text="Detection" Margin="0,16,0,0" />
+                <ComboBox x:Name="WinDetectionBox" HorizontalAlignment="Stretch" Margin="0,6,0,0">
+                  <ComboBoxItem Tag="MsiProductCode" Content="MSI product code (built-in Intune rule)" />
+                  <ComboBoxItem Tag="Registry" Content="Programs and Features entry (detection script)" />
+                  <ComboBoxItem Tag="File" Content="File exists (built-in Intune rule)" />
+                  <ComboBoxItem Tag="Marker" Content="Marker key written by Install.ps1 (for scripts)" />
+                </ComboBox>
+                <Grid ColumnDefinitions="2*,12,*">
+                  <StackPanel Grid.Column="0">
+                    <StackPanel x:Name="WinNamePanel">
+                      <TextBlock Classes="label" Text="Programs and Features name (* = wildcard)" />
+                      <TextBox x:Name="DisplayNameBox" FontFamily="Menlo, Monaco, monospace" />
+                    </StackPanel>
+                    <StackPanel x:Name="WinFilePanel">
+                      <TextBlock Classes="label" Text="File path (e.g. %ProgramFiles%\App\app.exe)" />
+                      <TextBox x:Name="DetectFileBox" FontFamily="Menlo, Monaco, monospace" />
+                    </StackPanel>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" x:Name="WinVersionPanel">
+                    <TextBlock Classes="label" Text="Minimum version" />
+                    <TextBox x:Name="DetectMinVersionBox" FontFamily="Menlo, Monaco, monospace" />
+                  </StackPanel>
+                </Grid>
+                <TextBlock x:Name="WinDetectionSummary" Classes="muted" TextWrapping="Wrap" Margin="0,6,0,0" />
+
+                <TextBlock Classes="h" Text="Uninstall" Margin="0,16,0,0" />
+                <TextBlock Classes="muted" Margin="0,4,0,0" TextWrapping="Wrap"
+                           Text="Uninstall.ps1 uses the first one filled in: a custom command, the MSI product code, or the Programs and Features name above." />
+                <Grid ColumnDefinitions="*,12,*">
+                  <StackPanel Grid.Column="0">
+                    <TextBlock Classes="label" Text="Custom uninstall program or script" />
+                    <TextBox x:Name="UninstallFileBox" FontFamily="Menlo, Monaco, monospace" />
+                    <TextBlock Classes="label" Text="MSI product code" />
+                    <TextBox x:Name="ProductCodeBox" FontFamily="Menlo, Monaco, monospace" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="2">
+                    <TextBlock Classes="label" Text="Its arguments" />
+                    <TextBox x:Name="UninstallArgsBox" FontFamily="Menlo, Monaco, monospace" />
+                    <TextBlock Classes="label" Text="Silent flags for the app's UninstallString" />
+                    <TextBox x:Name="SilentArgsBox" FontFamily="Menlo, Monaco, monospace" />
+                  </StackPanel>
+                </Grid>
+                <TextBlock x:Name="UninstallSummary" Classes="muted" TextWrapping="Wrap" FontFamily="Menlo, Monaco, monospace" FontSize="11" Margin="0,6,0,0" />
               </StackPanel>
             </Border>
 
